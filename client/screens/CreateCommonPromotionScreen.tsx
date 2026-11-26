@@ -42,13 +42,13 @@ export default function CreateCommonPromotionScreen({ route }: any) {
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [customImage, setCustomImage] = useState("");
 
-  useEffect(() => {
+ useEffect(() => {
     loadProducts();
     if (isEditing && editPromotion) {
       setDiscountedPrice(editPromotion.promoPrice.toString());
       setStock(editPromotion.stock.toString());
-      setStartDate(new Date(editPromotion.startTime).toISOString().slice(0, 16));
-      setEndDate(new Date(editPromotion.endTime).toISOString().slice(0, 16));
+      setStartDate(formatDateTime(new Date(editPromotion.startTime)));
+      setEndDate(formatDateTime(new Date(editPromotion.endTime)));
       setCustomImage(editPromotion.image || "");
     } else {
       const now = new Date();
@@ -59,7 +59,8 @@ export default function CreateCommonPromotionScreen({ route }: any) {
   }, []);
 
   const formatDateTime = (date: Date) => {
-    return date.toISOString().slice(0, 16); // YYYY-MM-DDTHH:MM
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
   };
 
   const loadProducts = async () => {
