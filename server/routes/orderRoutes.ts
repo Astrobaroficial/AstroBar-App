@@ -14,7 +14,7 @@ const platformClient = new MercadoPagoConfig({ accessToken: MP_ACCESS_TOKEN });
 const handleCreateOrder = async (req: express.Request, res: express.Response) => {
   try {
     const userId = req.user!.id || req.user!.userId;
-    const { items, businessId: bodyBusinessId, total: bodyTotal, deliveryAddress } = req.body;
+    const { items, businessId: bodyBusinessId, deliveryAddress } = req.body;
 
     if (!items || items.length === 0) {
       return res.status(400).json({ success: false, error: 'No hay items en el pedido' });
@@ -68,21 +68,34 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
       ? parseFloat(commRows[0].platform_commission) / 100 
       : 0.15;
 
-    // 4. Procesar Ítems y Calcular Totales
+    // 4. Procesar Ítems y Calcular Totales usando el precio real en pesos de la base de datos
     let calculatedSubtotal = 0;
     const orderItems = [];
 
     for (const item of items) {
-      const price = Number(item.price || item.productPrice || 0);
+      const rawProductId = item.id || item.productId;
+      let itemPriceInPesos = Number(item.price || item.productPrice || 0);
+      let resolvedName = item.name || item.productName || 'Producto de Menú';
+
+      if (rawProductId) {
+        const prodResult: any = await db.execute(sql`
+          SELECT name, price FROM products WHERE id = ${String(rawProductId)} LIMIT 1
+        `);
+        const prodRows = Array.isArray(prodResult[0]) ? prodResult[0] : prodResult;
+        if (prodRows[0]) {
+          itemPriceInPesos = Number(prodRows[0].price);
+          resolvedName = prodRows[0].name || resolvedName;
+        }
+      }
+
       const qty = Number(item.quantity || 1);
-      const itemPriceInPesos = price > 1000 ? price / 100 : price;
       const subtotalItem = itemPriceInPesos * qty;
       calculatedSubtotal += subtotalItem;
 
       orderItems.push({
         id: uuidv4(),
-        productId: String(item.id || item.productId || uuidv4()),
-        productName: item.name || item.productName || 'Producto de Menú',
+        productId: String(rawProductId || uuidv4()),
+        productName: resolvedName,
         productPrice: itemPriceInPesos,
         quantity: qty,
         subtotal: subtotalItem,
@@ -90,11 +103,7 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
       });
     }
 
-    let finalTotal = calculatedSubtotal;
-    if (bodyTotal && typeof bodyTotal === 'number') {
-      finalTotal = bodyTotal > 10000 ? bodyTotal / 100 : bodyTotal;
-    }
-
+    const finalTotal = calculatedSubtotal;
     const platformFee = Math.round(finalTotal * commissionRate);
     const orderId = uuidv4();
     const itemsJson = JSON.stringify(orderItems);
@@ -111,8 +120,7 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
 
     // 6. Generar Preferencia de Mercado Pago
     const sellerMpUserId = Number(mpAccount.mp_user_id);
-    
-    // Extraer ID de usuario de la plataforma desde el token maestro
+
     let platformUserId: number | null = null;
     try {
       const tokenParts = MP_ACCESS_TOKEN.split('-');
@@ -142,7 +150,6 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
       auto_return: 'approved',
     };
 
-    // 💡 EVITAR ERROR 400: Solo se manda sponsor_id si el vendedor NO es la cuenta de la plataforma
     if (!platformUserId || platformUserId !== sellerMpUserId) {
       preferenceBody.sponsor_id = sellerMpUserId;
     }

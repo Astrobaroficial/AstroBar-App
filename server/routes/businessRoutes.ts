@@ -9,6 +9,41 @@ const router = express.Router();
 
 console.log('🔧 Business routes loaded');
 
+// Helper para obtener siempre el bar real activo del dueño y evitar bares fantasma ("Mi Bar")
+async function resolveOwnerBusiness(ownerId: string, requestedBusinessId?: string) {
+  if (requestedBusinessId) {
+    const [found] = await db
+      .select()
+      .from(businesses)
+      .where(and(eq(businesses.id, requestedBusinessId), eq(businesses.ownerId, ownerId)))
+      .limit(1);
+    return found || null;
+  }
+
+  const activeBusinesses = await db
+    .select()
+    .from(businesses)
+    .where(and(eq(businesses.ownerId, ownerId), eq(businesses.isActive, true)))
+    .orderBy(desc(businesses.createdAt));
+
+  if (activeBusinesses.length > 0) {
+    return (
+      activeBusinesses.find((b) => b.name !== "Mi Bar" && Boolean(b.address?.trim())) ||
+      activeBusinesses.find((b) => b.name !== "Mi Bar") ||
+      activeBusinesses[0]
+    );
+  }
+
+  const [fallbackBusiness] = await db
+    .select()
+    .from(businesses)
+    .where(eq(businesses.ownerId, ownerId))
+    .orderBy(desc(businesses.createdAt))
+    .limit(1);
+
+  return fallbackBusiness || null;
+}
+
 // Test route
 router.get("/test", (req, res) => {
   res.json({ success: true, message: "Business routes working" });
@@ -30,32 +65,13 @@ router.get("/my-businesses", authenticateToken, requireRole("business_owner"), a
 
 router.get("/products", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
-    
-    if (!business) {
-      const businessId = uuidv4();
-      const insertData: any = {
-        id: businessId,
-        name: "Mi Bar",
-        address: "Buenos Aires, Argentina",
-        latitude: -34.6037,
-        longitude: -58.3816,
-        phone: "+54 11 1234-5678",
-        description: "Un bar increíble en Buenos Aires",
-        isActive: true,
-        isVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      
-      insertData.ownerId = req.user!.id;
-      insertData.owner_id = req.user!.id;
+    const requestedBusinessId = req.query.businessId as string | undefined;
+    const business = await resolveOwnerBusiness(req.user!.id, requestedBusinessId);
 
-      await db.insert(businesses).values(insertData);
-      const [fetchedBusiness] = await db.select().from(businesses).where(eq(businesses.id, businessId)).limit(1);
-      business = fetchedBusiness || insertData;
+    if (!business) {
+      return res.json({ success: true, products: [], businessId: null });
     }
-    
+
     const businessProducts = await db.select().from(products).where(eq(products.businessId, business.id));
     res.json({ success: true, products: businessProducts, businessId: business.id });
   } catch (error: any) {
@@ -66,7 +82,7 @@ router.get("/products", authenticateToken, requireRole("business_owner"), async 
 
 router.get("/hours", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    const [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const business = await resolveOwnerBusiness(req.user!.id, req.query.businessId as string | undefined);
     if (!business) {
       return res.status(404).json({ error: "Business not found" });
     }
@@ -88,16 +104,16 @@ router.get("/hours", authenticateToken, requireRole("business_owner"), async (re
 
 router.put("/hours", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    const { schedules } = req.body;
-    const [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
-    
+    const { schedules, businessId } = req.body;
+    const business = await resolveOwnerBusiness(req.user!.id, businessId);
+
     if (!business) {
       return res.status(404).json({ error: "Business not found" });
     }
 
     await db
       .update(businesses)
-      .set({ 
+      .set({
         openingHours: JSON.stringify(schedules),
         updatedAt: new Date()
       })
@@ -114,42 +130,20 @@ router.put("/hours", authenticateToken, requireRole("business_owner"), async (re
 router.get("/dashboard", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
     const { businessId } = req.query;
-    
-    let [business] = businessId 
-      ? await db.select().from(businesses).where(eq(businesses.id, businessId as string)).limit(1)
-      : await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
-    
-    if (!business) {
-      const newBusinessId = uuidv4();
-      const insertData: any = {
-        id: newBusinessId,
-        name: "Mi Bar",
-        address: "Buenos Aires, Argentina",
-        latitude: -34.6037,
-        longitude: -58.3816,
-        phone: "+54 11 1234-5678",
-        description: "Un bar increíble en Buenos Aires",
-        isActive: true,
-        isVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      
-      insertData.ownerId = req.user!.id;
-      insertData.owner_id = req.user!.id;
+    const business = await resolveOwnerBusiness(req.user!.id, businessId as string | undefined);
 
-      await db.insert(businesses).values(insertData);
-      const [fetchedBusiness] = await db.select().from(businesses).where(eq(businesses.id, newBusinessId)).limit(1);
-      business = fetchedBusiness || insertData;
+    if (!business) {
+      return res.status(404).json({ error: "Business not found" });
     }
+
     const transactions = await db.select().from(promotionTransactions).where(eq(promotionTransactions.businessId, business.id)).orderBy(desc(promotionTransactions.createdAt));
     const pendingTransactions = transactions.filter(t => t.status === "pending");
     const today = new Date();
     const todayTransactions = transactions.filter(t => new Date(t.createdAt).toDateString() === today.toDateString());
-    
+
     const paidTransactions = todayTransactions.filter(t => t.status === "pending" || t.status === "redeemed");
     const todayRevenue = paidTransactions.reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    
+
     const now = new Date();
     const activePromotions = await db
       .select()
@@ -164,37 +158,31 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
       );
     const activeFlash = activePromotions.filter(p => p.type === 'flash');
     const activeCommon = activePromotions.filter(p => p.type === 'common');
-    
-    // ---------------------------------------------------------
-    // 🔥 CÁLCULO DE COMISIÓN PROGRESIVA CORREGIDO 🔥
-    // ---------------------------------------------------------
+
     const { CommissionService } = await import("../commissionService");
     const commissionDecimal = await CommissionService.getBusinessCommission(business.id);
-    
-    // Si viene en decimal (ej 0.15) lo pasamos a entero (15) para el dashboard
     const platformCommission = commissionDecimal <= 1 ? commissionDecimal * 100 : commissionDecimal;
-    // ---------------------------------------------------------
 
     const recentTransactions = transactions
       .filter(t => t.status === "redeemed" || t.status === "pending")
       .slice(0, 10)
-      .map(t => ({ 
-        id: t.id, 
-        status: t.status === "redeemed" ? "delivered" : "pending", 
-        subtotal: Number(t.amountPaid) || 0, 
-        customerName: 'Cliente', 
-        createdAt: t.createdAt 
+      .map(t => ({
+        id: t.id,
+        status: t.status === "redeemed" ? "delivered" : "pending",
+        subtotal: Number(t.amountPaid) || 0,
+        customerName: 'Cliente',
+        createdAt: t.createdAt
       }));
 
-    res.json({ 
-      success: true, 
-      dashboard: { 
-        business, 
-        isOpen: business.isActive, 
-        pendingOrders: Number(pendingTransactions.length) || 0, 
-        todayOrders: Number(todayTransactions.length) || 0, 
-        todayRevenue: Number(todayRevenue) || 0, 
-        totalOrders: Number(transactions.length) || 0, 
+    res.json({
+      success: true,
+      dashboard: {
+        business,
+        isOpen: business.isActive,
+        pendingOrders: Number(pendingTransactions.length) || 0,
+        todayOrders: Number(todayTransactions.length) || 0,
+        todayRevenue: Number(todayRevenue) || 0,
+        totalOrders: Number(transactions.length) || 0,
         recentOrders: recentTransactions,
         activePromotions: {
           total: Number(activePromotions.length) || 0,
@@ -204,7 +192,7 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
           commonList: activeCommon.map(p => ({ id: p.id, title: p.title, stock: Number(p.stock - p.stockConsumed) || 0 }))
         },
         platformCommission: Number(platformCommission) || 0
-      } 
+      }
     });
   } catch (error: any) {
     console.error('Dashboard error:', error);
@@ -215,49 +203,27 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
 router.get("/stats", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
     const { businessId } = req.query;
-    
-    let [business] = businessId 
-      ? await db.select().from(businesses).where(eq(businesses.id, businessId as string)).limit(1)
-      : await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
-    
-    if (!business) {
-      const businessId = uuidv4();
-      const insertData: any = {
-        id: businessId,
-        name: "Mi Bar",
-        address: "Buenos Aires, Argentina",
-        latitude: -34.6037,
-        longitude: -58.3816,
-        phone: "+54 11 1234-5678",
-        description: "Un bar increíble en Buenos Aires",
-        isActive: true,
-        isVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      
-      insertData.ownerId = req.user!.id;
-      insertData.owner_id = req.user!.id;
+    const business = await resolveOwnerBusiness(req.user!.id, businessId as string | undefined);
 
-      await db.insert(businesses).values(insertData);
-      const [fetchedBusiness] = await db.select().from(businesses).where(eq(businesses.id, businessId)).limit(1);
-      business = fetchedBusiness || insertData;
+    if (!business) {
+      return res.status(404).json({ error: "Business not found" });
     }
+
     const transactions = await db.select().from(promotionTransactions).where(eq(promotionTransactions.businessId, business.id)).orderBy(desc(promotionTransactions.createdAt));
     const redeemedTransactions = transactions.filter(t => t.status === 'redeemed');
     const paidTransactions = transactions.filter(t => t.status === 'pending' || t.status === 'redeemed');
     const totalRevenue = paidTransactions.reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    
+
     const today = new Date();
     const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     const weekStart = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-    
+
     const todayRevenue = paidTransactions.filter(t => new Date(t.createdAt) >= todayStart).reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
     const weekRevenue = paidTransactions.filter(t => new Date(t.createdAt) >= weekStart).reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
     const monthRevenue = paidTransactions.filter(t => new Date(t.createdAt) >= monthStart).reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
     const avgValue = redeemedTransactions.length > 0 ? Math.round(totalRevenue / redeemedTransactions.length) : 0;
-    
+
     const topProductsResult = await db.execute(sql`
       SELECT p.title as name, COUNT(*) as quantity, SUM(pt.business_revenue) as revenue
       FROM promotion_transactions pt
@@ -272,7 +238,7 @@ router.get("/stats", authenticateToken, requireRole("business_owner"), async (re
     }));
     const cancelledCount = transactions.filter(t => t.status === 'cancelled').length;
     const cancellationRate = transactions.length > 0 ? Math.round((cancelledCount / transactions.length) * 100) : 0;
-    
+
     const hourlyStats = new Map<number, number>();
     redeemedTransactions.forEach(t => {
       const hour = new Date(t.redeemedAt || t.createdAt).getHours();
@@ -292,11 +258,11 @@ router.get("/stats", authenticateToken, requireRole("business_owner"), async (re
       redemptions: Number(u.redemptions),
       totalSpent: Number(u.totalSpent)
     }));
-    res.json({ 
-      success: true, 
-      businessId: business.id, 
-      businessName: business.name, 
-      revenue: { today: todayRevenue, week: weekRevenue, month: monthRevenue, total: totalRevenue }, 
+    res.json({
+      success: true,
+      businessId: business.id,
+      businessName: business.name,
+      revenue: { today: todayRevenue, week: weekRevenue, month: monthRevenue, total: totalRevenue },
       orders: { total: transactions.length, completed: redeemedTransactions.length, cancelled: cancelledCount, avgValue: avgValue },
       topProducts, cancellationRate, peakHours, topUsers
     });
@@ -308,32 +274,13 @@ router.get("/stats", authenticateToken, requireRole("business_owner"), async (re
 
 router.get("/promotions", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const business = await resolveOwnerBusiness(req.user!.id, req.query.businessId as string | undefined);
     if (!business) {
-      const businessId = uuidv4();
-      const insertData: any = {
-        id: businessId,
-        name: "Mi Bar",
-        address: "Buenos Aires, Argentina",
-        latitude: -34.6037,
-        longitude: -58.3816,
-        phone: "+54 11 1234-5678",
-        description: "Un bar increíble en Buenos Aires",
-        isActive: true,
-        isVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      
-      insertData.ownerId = req.user!.id;
-      insertData.owner_id = req.user!.id;
-
-      await db.insert(businesses).values(insertData);
-      const [fetchedBusiness] = await db.select().from(businesses).where(eq(businesses.id, businessId)).limit(1);
-      business = fetchedBusiness || insertData;
+      return res.json({ success: true, promotions: [], activePromotions: 0, flashPromotions: 0, commonPromotions: 0, totalStock: 0 });
     }
+
     const businessPromotions = await db.select().from(promotions).where(eq(promotions.businessId, business.id));
-    
+
     const now = new Date();
     const activePromotions = businessPromotions.filter(p => p.isActive && new Date(p.endTime) > now);
     const flashPromotions = activePromotions.filter(p => p.type === 'flash');
@@ -348,7 +295,7 @@ router.get("/promotions", authenticateToken, requireRole("business_owner"), asyn
 
 router.get("/limits", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const business = await resolveOwnerBusiness(req.user!.id, req.query.businessId as string | undefined);
     if (!business) return res.status(404).json({ error: "Business not found" });
 
     const productCount = await db.select().from(products).where(eq(products.businessId, business.id));
@@ -380,14 +327,13 @@ router.get("/wallet-stats", authenticateToken, requireRole("business_owner"), as
 
     const businessIds = userBusinesses.map(b => b.id);
     const allTransactions = await db.select().from(promotionTransactions).where(inArray(promotionTransactions.businessId, businessIds));
-    
+
     const paidTransactions = allTransactions.filter(t => t.status === 'pending' || t.status === 'redeemed');
     const totalEarnings = paidTransactions.reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    
+
     const pendingBalance = allTransactions.filter(t => t.status === 'pending').reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
     const availableBalance = allTransactions.filter(t => t.status === 'redeemed').reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    
-    // 🔥 CÁLCULO DE COMISIÓN PROGRESIVA PARA WALLET 🔥
+
     const { CommissionService } = await import("../commissionService");
     const commissionDecimal = await CommissionService.getBusinessCommission(userBusinesses[0].id);
     const platformCommission = commissionDecimal <= 1 ? commissionDecimal * 100 : commissionDecimal;
@@ -404,7 +350,7 @@ router.get("/wallet-stats", authenticateToken, requireRole("business_owner"), as
 
 router.get("/commission-info", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const business = await resolveOwnerBusiness(req.user!.id, req.query.businessId as string | undefined);
     if (!business) return res.status(404).json({ error: "Business not found" });
 
     const { ProgressiveCommissionService } = await import("../progressiveCommissionService");
@@ -412,7 +358,7 @@ router.get("/commission-info", authenticateToken, requireRole("business_owner"),
     const registrationDate = new Date(business.createdAt);
     const now = new Date();
     const monthsDiff = Math.floor((now.getTime() - registrationDate.getTime()) / (1000 * 60 * 60 * 24 * 30));
-    
+
     res.json({ success: true, commission: commissionInfo, businessAge: { months: monthsDiff, registrationDate: business.createdAt } });
   } catch (error: any) {
     console.error('Commission info error:', error);
@@ -425,7 +371,7 @@ router.get("/payment-history", authenticateToken, requireRole("business_owner"),
     const { filter } = req.query;
     const userBusinesses = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id));
     if (userBusinesses.length === 0) return res.json({ success: true, transactions: [] });
-    
+
     const businessIds = userBusinesses.map(b => b.id);
     let query = sql`
       SELECT pt.id, pt.status, pt.business_revenue, pt.created_at, p.title as promotion_title, u.name as customer_name, b.name as business_name
@@ -453,7 +399,7 @@ router.get("/payment-history", authenticateToken, requireRole("business_owner"),
 // GET OWNER BAR PROFILE
 router.get("/owner-profile", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const business = await resolveOwnerBusiness(req.user!.id, req.query.businessId as string | undefined);
     if (!business) return res.status(404).json({ error: "Business not found" });
 
     const businessProducts = await db.select().from(products).where(eq(products.businessId, business.id));
@@ -467,20 +413,18 @@ router.get("/owner-profile", authenticateToken, requireRole("business_owner"), a
 // Create business route
 router.post("/create", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    // 🔒 SEGURIDAD CORREGIDA: Solo contamos los bares que están ACTIVOS (no los eliminados lógicamente)
     const userBusinesses = await db.select()
       .from(businesses)
       .where(
         and(
           eq(businesses.ownerId, req.user!.id),
-          eq(businesses.isActive, true) // Solo los activos
+          eq(businesses.isActive, true)
         )
       );
 
     if (userBusinesses.length >= 2) {
       return res.status(403).json({ error: "Has alcanzado el límite máximo de 2 bares permitidos por cuenta." });
     }
-    // -----------------------------------------------------
 
     const { name, description, type, address, phone, image } = req.body;
     const businessId = uuidv4();
@@ -498,19 +442,30 @@ router.post("/create", authenticateToken, requireRole("business_owner"), async (
 // Create product route
 router.post("/products", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
-    if (!business) return res.status(404).json({ error: "Business not found" });
-    
+    const { name, category, price, description, image, isAvailable, businessId: bodyBusinessId } = req.body;
+    const business = await resolveOwnerBusiness(req.user!.id, bodyBusinessId);
+
+    if (!business) {
+      return res.status(404).json({ error: "Primero debes crear tu negocio en Mis Negocios" });
+    }
+
     const existingProducts = await db.select().from(products).where(eq(products.businessId, business.id));
     if (existingProducts.length >= 80) {
       return res.status(400).json({ error: "Máximo 80 productos por bar." });
     }
-    
-    const { name, category, price, description, image, isAvailable } = req.body;
+
     const productId = uuidv4();
-  
     const newProduct = {
-      id: productId, businessId: business.id, name: name || "Nuevo Producto", category: category || "General", price: price || 1000, description: description || "", image: image, isAvailable: isAvailable !== false, createdAt: new Date(), updatedAt: new Date()
+      id: productId,
+      businessId: business.id,
+      name: name || "Nuevo Producto",
+      category: category || "General",
+      price: Number(price) || 0,
+      description: description || "",
+      image: image,
+      isAvailable: isAvailable !== false,
+      createdAt: new Date(),
+      updatedAt: new Date()
     };
     await db.insert(products).values(newProduct);
     res.json({ success: true, product: newProduct });
@@ -523,10 +478,10 @@ router.post("/products", authenticateToken, requireRole("business_owner"), async
 // Update business settings (isOpen toggle)
 router.put("/settings", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    const { isOpen } = req.body;
-    let [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const { isOpen, businessId } = req.body;
+    const business = await resolveOwnerBusiness(req.user!.id, businessId);
     if (!business) return res.status(404).json({ error: "Business not found" });
-    
+
     await db.update(businesses).set({ isActive: isOpen, updatedAt: new Date() }).where(eq(businesses.id, business.id));
     res.json({ success: true, isOpen });
   } catch (error: any) {
@@ -538,12 +493,11 @@ router.put("/settings", authenticateToken, requireRole("business_owner"), async 
 // SMART UPSERT ROUTE (Única ruta PUT para /:id unificada)
 router.put("/:id", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    const { id } = req.params; 
+    const { id } = req.params;
     const { name, description, address, phone, image, latitude, longitude } = req.body;
-    
+
     console.log('📝 Procesando datos del bar para el usuario:', req.user!.id);
-    
-    // Obtenemos todos los negocios ACTIVOS del usuario
+
     const userBusinesses = await db.select()
       .from(businesses)
       .where(
@@ -552,12 +506,10 @@ router.put("/:id", authenticateToken, requireRole("business_owner"), async (req,
           eq(businesses.isActive, true)
         )
       );
-      
-    // Encontrar si el negocio que queremos actualizar realmente existe
+
     const [existingBusiness] = await db.select().from(businesses).where(eq(businesses.id, id)).limit(1);
-    
+
     if (!existingBusiness) {
-      // 🔒 SEGURIDAD: Comprobar el límite antes de crear (por si cae por aquí)
       if (userBusinesses.length >= 2) {
         return res.status(403).json({ error: "Has alcanzado el límite máximo de 2 bares permitidos por cuenta." });
       }
@@ -583,11 +535,11 @@ router.put("/:id", authenticateToken, requireRole("business_owner"), async (req,
 
       await db.insert(businesses).values(insertData);
       const [newBusiness] = await db.select().from(businesses).where(eq(businesses.id, newBusinessId)).limit(1);
-      
+
       console.log('✅ Bar creado exitosamente con ID:', newBusiness.id);
       return res.json({ success: true, business: newBusiness, message: "Bar creado correctamente" });
     }
-    
+
     console.log('🔄 El bar ya existe. Actualizando datos...');
     const updatedBusiness = {
       name: name !== undefined ? name : existingBusiness.name,
@@ -614,12 +566,12 @@ router.delete("/products/:id", authenticateToken, requireRole("business_owner"),
     const { id } = req.params;
     const [product] = await db.select().from(products).where(eq(products.id, id)).limit(1);
     if (!product) return res.status(404).json({ error: "Producto no encontrado" });
-    
+
     const [business] = await db.select().from(businesses).where(eq(businesses.id, product.businessId)).limit(1);
     if (!business || business.ownerId !== req.user!.id) {
       return res.status(403).json({ error: "No tienes permiso para eliminar este producto" });
     }
-    
+
     await db.delete(products).where(eq(products.id, id));
     res.json({ success: true, message: "Producto eliminado" });
   } catch (error: any) {
@@ -630,7 +582,6 @@ router.delete("/products/:id", authenticateToken, requireRole("business_owner"),
 
 // ==========================================
 // 🛠️ DELETE BUSINESS (RUTA DE ELIMINACIÓN CORREGIDA)
-// Permite borrado a Administradores o Dueños del negocio
 // ==========================================
 router.delete("/:id", authenticateToken, async (req, res) => {
   try {
@@ -651,14 +602,14 @@ router.delete("/:id", authenticateToken, async (req, res) => {
 
     await db
       .update(businesses)
-      .set({ 
-        isActive: false, 
-        updatedAt: new Date() 
+      .set({
+        isActive: false,
+        updatedAt: new Date()
       })
       .where(eq(businesses.id, id));
 
     console.log(`🗑️ Bar desactivado: ${business.name} (${id}) por usuario ${user.id}`);
-    
+
     res.json({ success: true, message: "El bar fue eliminado con éxito del sistema" });
   } catch (error: any) {
     console.error('Delete business error:', error);
@@ -670,7 +621,6 @@ router.delete("/:id", authenticateToken, async (req, res) => {
 // 2. RUTAS PÚBLICAS Y DEBUG
 // ==========================================
 
-// Debug routes
 router.get("/debug-commission-test", async (req, res) => {
   try {
     const commissionResult: any = await db.execute(sql`SELECT platform_commission FROM business_commissions WHERE business_id = 'bar_test_001' LIMIT 1`);
@@ -684,7 +634,7 @@ router.get("/debug-commission-test", async (req, res) => {
 
 router.get("/debug-commission", authenticateToken, async (req, res) => {
   try {
-    const [userBusiness] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+    const userBusiness = await resolveOwnerBusiness(req.user!.id);
     if (!userBusiness) return res.json({ error: 'No business found' });
 
     const commissionResult: any = await db.execute(sql`SELECT platform_commission FROM business_commissions WHERE business_id = ${userBusiness.id} LIMIT 1`);
@@ -702,7 +652,7 @@ router.get("/", async (req, res) => {
     const { lat, lng, radius } = req.query;
     const allBusinesses = await db.select().from(businesses).where(eq(businesses.isActive, true));
     const now = new Date();
-    
+
     const enrichedBusinesses = await Promise.all(
       allBusinesses.map(async (business) => {
         const flashPromos = await db.select().from(promotions).where(and(eq(promotions.businessId, business.id), eq(promotions.type, 'flash'), eq(promotions.isActive, true), lte(promotions.startTime, now), gte(promotions.endTime, now)));
@@ -713,11 +663,11 @@ router.get("/", async (req, res) => {
           const R = 6371;
           const dLat = (business.latitude - Number(lat)) * Math.PI / 180;
           const dLon = (business.longitude - Number(lng)) * Math.PI / 180;
-          const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(Number(lat) * Math.PI / 180) * Math.cos(business.latitude * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
-          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+          const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(Number(lat) * Math.PI / 180) * Math.cos(business.latitude * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
           distance = R * c;
         }
-        
+
         if (radius && distance && distance > Number(radius)) return null;
         return { ...business, hasFlashPromo, flashPromoCount: flashPromos.length, distance, openingSoon: false, timeUntilOpen: null, isOpen: business.isActive };
       })
@@ -782,7 +732,7 @@ router.get("/:id", async (req, res) => {
     const { id } = req.params;
     const [business] = await db.select().from(businesses).where(eq(businesses.id, id)).limit(1);
     if (!business) return res.status(404).json({ error: "Business not found" });
-    
+
     const businessProducts = await db.select().from(products).where(eq(products.businessId, id));
     res.json({ success: true, business: { ...business, products: businessProducts } });
   } catch (error: any) {
