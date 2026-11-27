@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, FlatList, RefreshControl, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { apiRequest } from '../lib/query-client';
 import { useAuth } from '../contexts/AuthContext';
@@ -50,8 +50,13 @@ export default function BusinessPromotionsPanel() {
     }
   };
 
+  useFocusEffect(
+    useCallback(() => {
+      loadPromotions();
+    }, [])
+  );
+
   useEffect(() => {
-    loadPromotions();
     const interval = setInterval(loadPromotions, 30000);
     return () => clearInterval(interval);
   }, []);
@@ -60,12 +65,12 @@ export default function BusinessPromotionsPanel() {
     const end = new Date(endTime).getTime();
     const now = Date.now();
     const diff = end - now;
-    
+
     if (diff <= 0) return 'Expirada';
-    
+
     const minutes = Math.floor(diff / 60000);
     const hours = Math.floor(minutes / 60);
-    
+
     if (hours > 0) return `${hours}h ${minutes % 60}m`;
     return `${minutes}m`;
   };
@@ -74,7 +79,7 @@ export default function BusinessPromotionsPanel() {
     try {
       const response = await apiRequest('PATCH', `/api/promotions/${id}`, { isActive: !currentStatus });
       const result = await response.json();
-      
+
       if (result.success) {
         loadPromotions();
         Alert.alert('Éxito', `Promoción ${!currentStatus ? 'activada' : 'pausada'}`);
@@ -90,11 +95,11 @@ export default function BusinessPromotionsPanel() {
     if (typeof window !== 'undefined' && window.confirm) {
       const confirmed = window.confirm(`¿Estás seguro de eliminar "${title}"?`);
       if (!confirmed) return;
-      
+
       try {
         const response = await apiRequest('DELETE', `/api/promotions/${id}`);
         const result = await response.json();
-        
+
         if (result.success) {
           loadPromotions();
           window.alert('Promoción eliminada exitosamente');
@@ -106,7 +111,7 @@ export default function BusinessPromotionsPanel() {
       }
       return;
     }
-    
+
     Alert.alert(
       'Eliminar promoción',
       `¿Estás seguro de eliminar "${title}"?`,
@@ -119,7 +124,7 @@ export default function BusinessPromotionsPanel() {
             try {
               const response = await apiRequest('DELETE', `/api/promotions/${id}`);
               const result = await response.json();
-              
+
               if (result.success) {
                 loadPromotions();
                 Alert.alert('Éxito', 'Promoción eliminada');
@@ -252,12 +257,12 @@ export default function BusinessPromotionsPanel() {
           <Feather name="volume-2" size={18} color="#00f2fe" />
           <Text style={[styles.navButtonText, { color: '#00f2fe' }]}>Promociones</Text>
         </TouchableOpacity>
-        
+
         <TouchableOpacity style={styles.navButton} onPress={() => navigation.navigate('BusinessMenu')}>
           <Feather name="book-open" size={18} color="#94a3b8" />
           <Text style={[styles.navButtonText, { color: '#94a3b8' }]}>Menú</Text>
         </TouchableOpacity>
-        
+
         <TouchableOpacity style={styles.navButton} onPress={() => navigation.navigate('PromotionTransactions')}>
           <Feather name="clock" size={18} color="#94a3b8" />
           <Text style={[styles.navButtonText, { color: '#94a3b8' }]}>Historial</Text>
@@ -316,7 +321,7 @@ export default function BusinessPromotionsPanel() {
           <Ionicons name="flash" size={20} color="#FFF" />
           <Text style={styles.fabText}>Flash</Text>
         </TouchableOpacity>
-        
+
         <TouchableOpacity
           style={[styles.fab, styles.commonFab]}
           onPress={() => navigation.navigate('CreateCommonPromotion')}
