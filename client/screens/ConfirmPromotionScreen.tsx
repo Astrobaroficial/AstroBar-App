@@ -5,6 +5,8 @@ import {
   ScrollView,
   Pressable,
   ActivityIndicator,
+  Linking,
+  Alert,
 } from "react-native";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { RouteProp } from "@react-navigation/native";
@@ -60,37 +62,39 @@ export default function ConfirmPromotionScreen({
       const response = await apiRequest("POST", `/api/promotions/${promotion.id}/accept`);
       const data = await response.json();
 
-      if (data.success) {
-        const transactionId = data.transaction.id;
-        
-        // 2. Crear la preferencia de pago regulada en Mercado Pago
-        const paymentResponse = await apiRequest("POST", "/api/mp/create-payment", { 
-          transactionId 
+      if (!data.success) {
+        throw new Error(data.error || "No se pudo aceptar la promoción");
+      }
+
+      const transactionId = data.transaction.id;
+
+      // 2. Crear la preferencia de pago en Mercado Pago
+      const paymentResponse = await apiRequest("POST", "/api/mp/create-payment", {
+        transactionId,
+      });
+      const paymentData = await paymentResponse.json();
+
+      if (!paymentData.success) {
+        throw new Error(paymentData.error || "Error al crear pago");
+      }
+
+      // 3. Abrir Mercado Pago y redirigir a la pantalla del QR de la promoción
+      if (paymentData.initPoint) {
+        setIsConfirmed(true);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await Linking.openURL(paymentData.initPoint);
+
+        navigation.replace("PromotionQR", {
+          transaction: data.transaction,
+          promotion,
+          business,
         });
-        const paymentData = await paymentResponse.json();
-        
-        if (!paymentData.success) {
-          throw new Error(paymentData.error || "Error al crear pago");
-        }
-        
-        // 3. 🪐 FLUJO SANO: Enviamos al usuario a nuestra pantalla de checkout controlada
-        if (paymentData.initPoint) {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          
-          // Redirigimos de forma interna a OrderPaymentScreen pasándole el link de la pasarela
-          navigation.replace("OrderPaymentScreen" as any, {
-            totalAmount: totalAmount,
-            businessId: business.id,
-            initPoint: paymentData.initPoint,
-            transaction: data.transaction,
-            promotion,
-            business
-          });
-        }
+      } else {
+        throw new Error("No se recibió el enlace de pago de Mercado Pago");
       }
     } catch (error: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      alert(error.message || "Error al procesar la promoción");
+      Alert.alert("Error", error.message || "Error al procesar la promoción");
     } finally {
       setIsLoading(false);
     }
@@ -101,9 +105,7 @@ export default function ConfirmPromotionScreen({
     navigation.goBack();
   };
 
-  const promoPrice = promotion.promoPrice / 100;
-  const platformCommission = Math.round(promotion.promoPrice * 0.30) / 100;
-  const totalAmount = promoPrice + platformCommission;
+  const promoPrice = Number(promotion.promoPrice) || 0;
 
   return (
     <LinearGradient
@@ -145,7 +147,7 @@ export default function ConfirmPromotionScreen({
             {promotion.title}
           </ThemedText>
           <ThemedText type="body" style={styles.cardSubtitle}>
-            {business.name}
+            {business?.name || promotion.businessName || "Bar"}
           </ThemedText>
 
           <View style={styles.divider} />
@@ -157,21 +159,12 @@ export default function ConfirmPromotionScreen({
             </ThemedText>
           </View>
 
-          <View style={styles.priceRow}>
-            <ThemedText type="small" style={{ color: theme.textSecondary }}>
-              Comisión de plataforma (30%):
-            </ThemedText>
-            <ThemedText type="body" style={{ color: theme.textSecondary }}>
-              ${platformCommission.toFixed(2)}
-            </ThemedText>
-          </View>
-
           <View style={styles.divider} />
 
           <View style={styles.priceRow}>
             <ThemedText type="h3">Total a pagar:</ThemedText>
             <ThemedText type="h2" style={{ color: "#FFD700" }}>
-              ${totalAmount.toFixed(2)}
+              ${promoPrice.toFixed(2)}
             </ThemedText>
           </View>
         </View>
@@ -180,7 +173,7 @@ export default function ConfirmPromotionScreen({
         <View style={[styles.infoCard, { backgroundColor: "rgba(255, 215, 0, 0.1)" }]}>
           <Feather name="info" size={20} color="#FFD700" />
           <ThemedText type="small" style={styles.infoText}>
-            Al confirmar, pasarás de forma segura a abonar el total mediante la pasarela integrada. Recibirás un código QR para canjear en el local.
+            Al confirmar, pasarás de forma segura a abonar el total mediante Mercado Pago. Recibirás un código QR para canjear en el local.
           </ThemedText>
         </View>
 

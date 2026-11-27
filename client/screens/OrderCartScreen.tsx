@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   View,
   StyleSheet,
@@ -11,7 +11,6 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 
 import { ThemedText } from '@/components/ThemedText';
 import { useTheme } from '@/hooks/useTheme';
@@ -25,27 +24,26 @@ export default function OrderCartScreen() {
   const navigation = useNavigation<any>();
   const { items, removeItem, updateQuantity, updateNotes, getTotal, clearCart } = useUnifiedCart();
 
-  const [platformCommission] = useState(0.15); // 15% por defecto
+  // UnifiedCartContext almacena precios en centavos; los convertimos a pesos para el checkout
+  const subtotalInCents = getTotal();
+  const totalInPesos = subtotalInCents / 100;
 
-  const subtotal = getTotal();
-  const commissionAmount = Math.round(subtotal * platformCommission);
-  const total = subtotal + commissionAmount;
-
-  // 🪐 ENRUTAMIENTO PREMIUM NATIVO ACTUALIZADO
   const handleCheckout = () => {
     if (items.length === 0) {
       Alert.alert('Carrito vacío', 'Agrega productos para continuar');
       return;
     }
 
-    // Extraemos el businessId del primer producto para saber a qué bar pertenece la venta
     const businessId = items[0]?.businessId;
+    const normalizedItems = items.map((item) => ({
+      ...item,
+      price: item.price / 100,
+    }));
 
-    // Le pasamos 'businessId', 'total' e 'items' a OrderPaymentScreen
-    navigation.navigate('OrderPayment', { 
+    navigation.navigate('OrderPayment', {
       businessId,
-      total, 
-      items 
+      total: totalInPesos,
+      items: normalizedItems,
     });
   };
 
@@ -87,12 +85,14 @@ export default function OrderCartScreen() {
         <ThemedText type="h2" style={{ flex: 1, marginLeft: Spacing.md }}>
           Carrito ({items.length})
         </ThemedText>
-        <Pressable onPress={() => {
-          Alert.alert('Vaciar carrito', '¿Estás seguro?', [
-            { text: 'Cancelar', style: 'cancel' },
-            { text: 'Vaciar', style: 'destructive', onPress: clearCart },
-          ]);
-        }}>
+        <Pressable
+          onPress={() => {
+            Alert.alert('Vaciar carrito', '¿Estás seguro?', [
+              { text: 'Cancelar', style: 'cancel' },
+              { text: 'Vaciar', style: 'destructive', onPress: clearCart },
+            ]);
+          }}
+        >
           <Feather name="trash-2" size={20} color={AstroBarColors.error} />
         </Pressable>
       </View>
@@ -113,7 +113,7 @@ export default function OrderCartScreen() {
               <ThemedText type="small" style={{ color: AstroBarColors.primary, marginTop: 4 }}>
                 ${(item.price / 100).toFixed(2)} c/u
               </ThemedText>
-              
+
               <View style={styles.quantityContainer}>
                 <Pressable
                   onPress={() => updateQuantity(item.id, item.quantity - 1)}
@@ -157,21 +157,13 @@ export default function OrderCartScreen() {
       <View style={[styles.footer, { backgroundColor: theme.card, paddingBottom: insets.bottom + Spacing.md }, Shadows.lg]}>
         <View style={styles.summaryRow}>
           <ThemedText type="body">Subtotal</ThemedText>
-          <ThemedText type="body">${(subtotal / 100).toFixed(2)}</ThemedText>
-        </View>
-        <View style={styles.summaryRow}>
-          <ThemedText type="small" style={{ color: theme.textSecondary }}>
-            Comisión plataforma ({(platformCommission * 100).toFixed(0)}%)
-          </ThemedText>
-          <ThemedText type="small" style={{ color: theme.textSecondary }}>
-            ${(commissionAmount / 100).toFixed(2)}
-          </ThemedText>
+          <ThemedText type="body">${totalInPesos.toFixed(2)}</ThemedText>
         </View>
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
         <View style={styles.summaryRow}>
           <ThemedText type="h3">Total</ThemedText>
           <ThemedText type="h3" style={{ color: AstroBarColors.primary }}>
-            ${(total / 100).toFixed(2)}
+            ${totalInPesos.toFixed(2)}
           </ThemedText>
         </View>
         <Pressable
@@ -179,7 +171,7 @@ export default function OrderCartScreen() {
           style={[styles.checkoutButton, { backgroundColor: AstroBarColors.primary }]}
         >
           <ThemedText style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 16 }}>
-            Pagar ${(total / 100).toFixed(2)}
+            Pagar ${totalInPesos.toFixed(2)}
           </ThemedText>
         </Pressable>
       </View>

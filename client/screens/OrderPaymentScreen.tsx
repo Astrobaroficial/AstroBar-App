@@ -136,9 +136,11 @@ export default function OrderPaymentScreen() {
     }
   };
 
-  const formattedTotal = typeof total === "number" 
-    ? (total > 10000 ? total / 100 : total).toLocaleString("es-AR", { style: "currency", currency: "ARS" })
-    : "$0,00";
+  const numericTotal = Number(total) || 0;
+  const formattedTotal = numericTotal.toLocaleString("es-AR", {
+    style: "currency",
+    currency: "ARS",
+  });
 
   if (checkingMP) {
     return (
