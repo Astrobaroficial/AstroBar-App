@@ -47,7 +47,7 @@ import { apiRequest } from "@/lib/query-client";
 import { RootStackParamList } from "@/navigation/RootStackNavigator";
 import { MainTabParamList } from "@/navigation/MainTabNavigator";
 
-// 🪐 RUTA RELATIVA REAL CALCULADA DESDE CLIENT/SCREENS/
+// RUTA RELATIVA REAL CALCULADA DESDE CLIENT/SCREENS/
 import astrobarBgImage from "../../assets/astrobarfondo.jpeg";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
@@ -57,13 +57,12 @@ type HomeScreenNavigationProp = CompositeNavigationProp<
   NativeStackNavigationProp<RootStackParamList>
 >;
 
-// Se eliminó 'flash' de aquí para evitar redundancia visual
 const filters = [
   { id: "cercano", name: "Cercano", icon: "map-pin" },
   { id: "popular", name: "Popular", icon: "star" },
 ];
 
-// 🌌 COMPONENTE INTERNO: Constelación de estrellas fluidas en vivo para el fondo
+// COMPONENTE INTERNO: Constelación de estrellas fluidas en vivo para el fondo
 function HomeStarParticle({ x, y, size, delay }: { x: number; y: number; size: number; delay: number }) {
   const opacity = useSharedValue(0.15);
 
@@ -95,7 +94,6 @@ function HomeStarParticle({ x, y, size, delay }: { x: number; y: number; size: n
   );
 }
 
-// Interfaz extendida para manejar promociones flash
 interface ExtendedBusiness extends Business {
   hasFlashPromo?: boolean;
 }
@@ -116,11 +114,10 @@ export default function HomeScreen() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
-  const [userLocation, setUserLocation] = useState<{latitude: number; longitude: number} | null>(null);
+  const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [starList, setStarList] = useState<{ id: number; x: number; y: number; size: number; delay: number }[]>([]);
 
   useEffect(() => {
-    // Generación del mapa estelar galáctico
     const generated = Array.from({ length: 40 }).map((_, i) => ({
       id: i,
       x: Math.random() * SCREEN_WIDTH,
@@ -135,7 +132,7 @@ export default function HomeScreen() {
     try {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
+        if (status === "granted") {
           const location = await Location.getCurrentPositionAsync({});
           setUserLocation({
             latitude: location.coords.latitude,
@@ -144,19 +141,18 @@ export default function HomeScreen() {
         }
       } catch (locError) {}
 
-      const response = await apiRequest('GET', '/api/public/businesses');
+      const response = await apiRequest("GET", "/api/public/businesses");
       const data = await response.json();
       const rawBusinesses = data.businesses || [];
-      
-      // Consultamos las promociones en tiempo real para enriquecer los datos
+
       const businessList: ExtendedBusiness[] = await Promise.all(
         rawBusinesses.map(async (b: any) => {
           let hasFlashPromo = false;
           try {
-            const promoRes = await apiRequest('GET', `/api/promotions?businessId=${b.id}`);
+            const promoRes = await apiRequest("GET", `/api/promotions?businessId=${b.id}`);
             const promoData = await promoRes.json();
             if (promoData.success && promoData.promotions) {
-              hasFlashPromo = promoData.promotions.some((p: any) => p.type === 'flash' && p.isActive);
+              hasFlashPromo = promoData.promotions.some((p: any) => p.type === "flash" && p.isActive);
             }
           } catch (e) {
             console.warn(`No se pudieron cargar promociones del negocio ${b.id}`);
@@ -165,34 +161,31 @@ export default function HomeScreen() {
           return {
             id: b.id,
             name: b.name,
-            description: b.description || '',
-            type: b.type || 'restaurant',
-            profileImage: b.image || 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4',
-            bannerImage: b.cover_image || b.image || 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4',
+            description: b.description || "",
+            type: b.type || "restaurant",
+            profileImage: b.image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4",
+            bannerImage: b.cover_image || b.image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4",
             rating: (b.rating || 0) / 100,
             reviewCount: b.total_ratings || 0,
-            
-            // 🚀 MODALIDAD DE RETIRO EN LOCAL (SIN ENVÍOS)
-            deliveryTime: 'Retiro en local',
+            deliveryTime: "Retiro en local",
             deliveryFee: 0,
             minimumOrder: 0,
-            
             isOpen: b.isOpen ?? b.is_open ?? false,
             openingHours: [],
-            address: b.address || 'Buenos Aires, Argentina',
-            phone: b.phone || '',
-            categories: b.categories ? b.categories.split(',') : [],
+            address: b.address || "Buenos Aires, Argentina",
+            phone: b.phone || "",
+            categories: b.categories ? b.categories.split(",") : [],
             acceptsCash: true,
             featured: b.is_featured || false,
             hasFlashPromo,
           };
         })
       );
-      
+
       setBusinesses(businessList);
       setFeaturedBusinesses(businessList.filter((b) => b.featured));
     } catch (error) {
-      console.error('Error loading businesses:', error);
+      console.error("Error loading businesses:", error);
     } finally {
       setIsLoading(false);
     }
@@ -235,7 +228,7 @@ export default function HomeScreen() {
             promo: ["promocion", "oferta", "descuento"],
           };
           const matchCategories = categoryMap[activeCategory] || [activeCategory];
-          
+
           filtered = filtered.filter((b) => {
             const hasMatchingType = b.type && matchCategories.some((match) => b.type.toLowerCase().includes(match));
             const hasMatchingCategory = b.categories.some((cat) => matchCategories.some((match) => cat.toLowerCase().includes(match)));
@@ -256,7 +249,7 @@ export default function HomeScreen() {
 
       return filtered;
     },
-    [searchQuery, activeCategory, activeFilter],
+    [searchQuery, activeCategory, activeFilter]
   );
 
   const filteredBusinesses = filterBusinesses(businesses);
@@ -265,12 +258,15 @@ export default function HomeScreen() {
 
   const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
     const R = 6371;
-    const dLat = (lat2 - lat1) * Math.PI / 180;
-    const dLon = (lon2 - lon1) * Math.PI / 180;
-    const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-              Math.sin(dLon/2) * Math.sin(dLon/2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLon = ((lon2 - lon1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return R * c;
   };
 
@@ -291,7 +287,7 @@ export default function HomeScreen() {
   return (
     <ImageBackground source={astrobarBgImage} style={styles.container} resizeMode="cover">
       <LinearGradient
-        colors={['rgba(5, 8, 15, 0.94)', 'rgba(11, 17, 30, 0.88)', 'rgba(15, 23, 42, 0.82)']}
+        colors={["rgba(5, 8, 15, 0.94)", "rgba(11, 17, 30, 0.88)", "rgba(15, 23, 42, 0.82)"]}
         style={StyleSheet.absoluteFill}
       />
 
@@ -318,28 +314,6 @@ export default function HomeScreen() {
         }
         showsVerticalScrollIndicator={false}
       >
-        <Animated.View
-          entering={FadeInDown.delay(50).springify()}
-          style={[styles.bannerContainer, Shadows.lg]}
-        >
-          <Image
-            source={require("../../assets/astrobarbanner.jpg")}
-            style={styles.bannerImage}
-            contentFit="cover"
-          />
-          <LinearGradient
-            colors={['transparent', 'rgba(5, 8, 15, 0.9)']}
-            style={styles.bannerOverlay}
-          >
-            <ThemedText type="h1" style={styles.bannerTitle}>
-              AstroBar
-            </ThemedText>
-            <ThemedText type="body" style={styles.bannerSubtitle}>
-              Promociones Nocturnas • Buenos Aires
-            </ThemedText>
-          </LinearGradient>
-        </Animated.View>
-
         <Animated.View
           entering={FadeInDown.delay(100).springify()}
           style={styles.questionContainer}
@@ -573,7 +547,7 @@ export default function HomeScreen() {
                       <View style={styles.metaItem}>
                         <Feather name="map-pin" size={12} color="#94a3b8" />
                         <ThemedText type="small" style={{ color: "#94a3b8", marginLeft: 4 }}>
-                          {featuredBusinesses[0].address || 'Buenos Aires'}
+                          {featuredBusinesses[0].address || "Buenos Aires"}
                         </ThemedText>
                       </View>
                       <View style={styles.metaItem}>
@@ -625,7 +599,7 @@ export default function HomeScreen() {
                         </View>
                       </View>
                       {getDistanceText(business) && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
                           <Feather name="map-pin" size={10} color="#94a3b8" />
                           <ThemedText type="caption" style={{ color: "#94a3b8", marginLeft: 2 }}>
                             {getDistanceText(business)}
@@ -791,11 +765,6 @@ const styles = StyleSheet.create({
   star: { position: "absolute", backgroundColor: "#FFFFFF" },
   scrollView: { flex: 1 },
   scrollContent: { paddingHorizontal: Spacing.lg },
-  bannerContainer: { marginBottom: Spacing.lg, borderRadius: BorderRadius.xl, overflow: 'hidden', height: 200 },
-  bannerImage: { width: '100%', height: '100%' },
-  bannerOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', padding: Spacing.lg },
-  bannerTitle: { color: '#FFFFFF', fontSize: 32, fontWeight: '800' },
-  bannerSubtitle: { color: 'rgba(255,255,255,0.9)', fontSize: 14, marginTop: Spacing.xs },
   questionContainer: { marginBottom: Spacing.lg },
   questionText: { fontSize: 26, color: "#FFFFFF", fontWeight: "800" },
   quickAccessContainer: { marginBottom: Spacing.md },
@@ -814,7 +783,7 @@ const styles = StyleSheet.create({
   sectionTitle: { marginBottom: Spacing.md, color: "#FFFFFF", fontWeight: "800" },
   featuredCard: { borderRadius: BorderRadius.lg, overflow: "hidden" },
   featuredImage: { width: "100%", height: 180 },
-  popularBadge: { position: "absolute", top: Spacing.md, right: Spacing.md, backgroundColor: '#00f2fe', paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, borderRadius: BorderRadius.sm },
+  popularBadge: { position: "absolute", top: Spacing.md, right: Spacing.md, backgroundColor: "#00f2fe", paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, borderRadius: BorderRadius.sm },
   popularBadgeText: { color: "#05080f", fontWeight: "800", fontSize: 10 },
   featuredInfo: { padding: Spacing.md },
   featuredMeta: { flexDirection: "row", alignItems: "center", marginTop: Spacing.sm, gap: Spacing.lg },
