@@ -1,220 +1,212 @@
-import React, { useState, useEffect } from "react";
-import { View, StyleSheet, FlatList, Pressable, RefreshControl, Image as RNImage } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useNavigation } from "@react-navigation/native";
-import { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { Feather } from "@expo/vector-icons";
-import { LinearGradient } from "expo-linear-gradient";
-import * as Haptics from "expo-haptics";
+import React from "react";
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { Platform } from "react-native";
 
-import { ThemedText } from "@/components/ThemedText";
-import { useTheme } from "@/hooks/useTheme";
-import { Spacing, BorderRadius, AstroBarColors } from "@/constants/theme";
-import { RootStackParamList } from "@/navigation/RootStackNavigator";
-import { apiRequest } from "@/lib/query-client";
+import MainTabNavigator from "@/navigation/MainTabNavigator";
+import BusinessTabNavigator from "@/navigation/BusinessTabNavigator";
+import AdminTabNavigator from "@/navigation/AdminTabNavigator";
+import LoginScreen from "@/screens/LoginScreen";
+import SignupScreen from "@/screens/SignupScreen";
+import VerifyPhoneScreen from "@/screens/VerifyPhoneScreen";
+import BusinessDetailScreen from "@/screens/BusinessDetailScreen";
+import ProductDetailScreen from "@/screens/ProductDetailScreen";
+import BusinessManageScreen from "@/screens/BusinessManageScreen";
+import BusinessStatsScreen from "@/screens/BusinessStatsScreen";
+import BusinessHoursScreen from "@/screens/BusinessHoursScreen";
+import BusinessCategoriesScreen from "@/screens/BusinessCategoriesScreen";
+import MyBusinessesScreen from "@/screens/MyBusinessesScreen";
+import EditProfileScreen from "@/screens/EditProfileScreen";
+import ConfirmPromotionScreen from "@/screens/ConfirmPromotionScreen";
+import PromotionQRScreen from "@/screens/PromotionQRScreen";
+import ScanQRScreen from "@/screens/ScanQRScreen";
+import CreateFlashPromotionScreen from "@/screens/CreateFlashPromotionScreen";
+import CreateCommonPromotionScreen from "@/screens/CreateCommonPromotionScreen";
+import CommonPromotionsScreen from "@/screens/CommonPromotionsScreen";
+import ActivePromotionsScreen from "@/screens/ActivePromotionsScreen";
+import BarMenuScreen from "@/screens/BarMenuScreen";
+import OrderCartScreen from "@/screens/OrderCartScreen";
+import OrderPaymentScreen from "@/screens/OrderPaymentScreen";
+import PromotionCartScreen from "@/screens/PromotionCartScreen";
 
-type CommonPromotionsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
+import TermsScreen from "@/screens/TermsScreen";
+import PrivacyScreen from "@/screens/PrivacyScreen";
+import { useScreenOptions } from "@/hooks/useScreenOptions";
+import { ThemedScreenWrapper } from "@/components/ThemedScreenWrapper";
+import { useAuth } from "@/contexts/AuthContext";
 
-export default function CommonPromotionsScreen() {
-  const insets = useSafeAreaInsets();
-  const { theme } = useTheme();
-  const navigation = useNavigation<CommonPromotionsScreenNavigationProp>();
-  
-  const [promotions, setPromotions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+let LocationPickerScreen: any = null;
+if (Platform.OS !== 'web') {
+  LocationPickerScreen = require("@/screens/LocationPickerScreen").default;
+}
 
-  useEffect(() => {
-    loadPromotions();
-  }, []);
-
-  const loadPromotions = async () => {
-    try {
-      const response = await apiRequest('GET', '/api/promotions?type=common');
-      const data = await response.json();
-      setPromotions(data.promotions || []);
-    } catch (error) {
-      console.error('Error loading promotions:', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+export type RootStackParamList = {
+  Main: undefined;
+  MainTabs: undefined;
+  Login: undefined;
+  Signup: { phone?: string } | undefined;
+  VerifyPhone: { phone: string };
+  BusinessDetail: { businessId: string };
+  ProductDetail: {
+    productId: string;
+    businessId: string;
+    businessName: string;
   };
+  BusinessManage: undefined;
+  BusinessStats: undefined;
+  EditProfile: undefined;
+  LocationPicker: { onLocationSelected?: (coords: any, address: string) => void };
+  BusinessHours: undefined;
+  BusinessCategories: undefined;
+  MyBusinesses: { openAddModal?: boolean; draft?: { name?: string; type?: string; address?: string; phone?: string } } | undefined;
+  Terms: undefined;
+  Privacy: undefined;
+  ConfirmPromotion: { promotion: any; business: any; };
+  PromotionQR: { transaction: any; promotion: any; business: any; };
+  ScanQR: undefined;
+  CreateFlashPromotion: undefined;
+  CreateCommonPromotion: undefined;
+  BarMenu: { businessId: string };
+  ActivePromotions: { businessId?: string } | undefined;
+  OrderCart: undefined;
+  OrderPayment: { total: number; items: any[] };
+  PromotionCart: undefined;
+  CommonPromotions: undefined;
+};
 
-  const handleRefresh = () => {
-    setRefreshing(true);
-    loadPromotions();
-  };
+const Stack = createNativeStackNavigator<RootStackParamList>();
 
-  const renderPromotion = ({ item }: { item: any }) => {
-    const availableStock = Math.max(0, Number(item.stock || 0) - Number(item.stockConsumed || 0));
+export default function RootStackNavigator() {
+  const screenOptions = useScreenOptions();
+  const { isAuthenticated, isLoading, user } = useAuth();
 
-    return (
-      <Pressable
-        onPress={() => {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-          const businessData = item.business || {
-            id: item.businessId || item.business_id,
-            name: item.businessName || item.business_name || 'Bar',
-            address: item.businessAddress || item.business_address || '',
-            image: item.businessImage || item.business_image || '',
-          };
+  if (isLoading) {
+    return null;
+  }
 
-          navigation.navigate('ConfirmPromotion', {
-            promotion: item,
-            business: businessData,
-          });
-        }}
-        style={[styles.card, { backgroundColor: theme.card }]}
-      >
-        {item.image && (
-          <RNImage 
-            source={{ uri: item.image }} 
-            style={styles.image}
-            defaultSource={require('../../assets/astrobarbanner.jpg')}
-          />
-        )}
-        
-        <View style={styles.content}>
-          <View style={styles.header}>
-            <ThemedText type="h4" numberOfLines={2}>{item.title}</ThemedText>
-          </View>
+  const isBusinessOwner = user?.role === "business_owner";
+  const isAdmin = user?.role === "admin" || user?.role === "super_admin";
 
-          <ThemedText type="small" style={{ color: theme.textSecondary }} numberOfLines={2}>
-            {item.description}
-          </ThemedText>
-
-          <View style={styles.businessInfo}>
-            <Feather name="map-pin" size={14} color={theme.textSecondary} />
-            <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-              {item.businessName || item.business?.name || 'Bar'}
-            </ThemedText>
-          </View>
-
-          <View style={styles.footer}>
-            <View style={styles.prices}>
-              <ThemedText type="small" style={styles.originalPrice}>
-                ${item.originalPrice}
-              </ThemedText>
-              <ThemedText type="h3" style={{ color: '#4CAF50' }}>
-                ${item.promoPrice}
-              </ThemedText>
-              <View style={styles.discountBadge}>
-                <ThemedText type="caption" style={{ color: '#FFFFFF' }}>
-                  -{item.discountPercentage}%
-                </ThemedText>
-              </View>
-            </View>
-
-            <View style={styles.stock}>
-              <Feather name="package" size={14} color={theme.textSecondary} />
-              <ThemedText type="caption" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-                {availableStock} disponibles
-              </ThemedText>
-            </View>
-          </View>
-        </View>
-      </Pressable>
-    );
+  const getMainNavigator = () => {
+    if (isAdmin) return AdminTabNavigator;
+    if (isBusinessOwner) return BusinessTabNavigator;
+    return MainTabNavigator;
   };
 
   return (
-    <LinearGradient
-      colors={[theme.gradientStart || '#FFFFFF', theme.gradientEnd || '#F5F5F5']}
-      style={styles.container}
-    >
-      <View style={[styles.headerContainer, { paddingTop: insets.top + Spacing.md }]}>
-        <Pressable onPress={() => navigation.goBack()}>
-          <Feather name="arrow-left" size={24} color={theme.text} />
-        </Pressable>
-        <ThemedText type="h3">Promociones Comunes</ThemedText>
-        <Pressable onPress={handleRefresh}>
-          <Feather name="refresh-cw" size={24} color={theme.text} />
-        </Pressable>
-      </View>
-
-      <FlatList
-        data={promotions}
-        renderItem={renderPromotion}
-        keyExtractor={(item) => String(item.id)}
-        contentContainerStyle={styles.list}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={AstroBarColors.primary} />
-        }
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Feather name="inbox" size={48} color={theme.textSecondary} />
-            <ThemedText type="h4" style={{ marginTop: Spacing.lg, color: theme.textSecondary }}>
-              No hay promociones comunes disponibles
-            </ThemedText>
-          </View>
-        }
-      />
-    </LinearGradient>
+    <Stack.Navigator screenOptions={screenOptions}>
+      {/* BYPASS: Si está autenticado, cargamos el flujo principal ignore el estado de verificación */}
+      {isAuthenticated ? (
+        <>
+          <Stack.Screen
+            name="Main"
+            component={getMainNavigator()}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="BusinessDetail"
+            component={BusinessDetailScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="ProductDetail"
+            component={ProductDetailScreen}
+            options={{ presentation: "modal", headerShown: false }}
+          />
+          <Stack.Screen
+            name="BusinessCategories"
+            component={BusinessCategoriesScreen}
+            options={{ headerTitle: "Categorías" }}
+          />
+          <Stack.Screen
+            name="MyBusinesses"
+            component={MyBusinessesScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="Terms"
+            component={TermsScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="Privacy"
+            component={PrivacyScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="ConfirmPromotion"
+            component={ConfirmPromotionScreen}
+            options={{ headerShown: false, presentation: "modal" }}
+          />
+          <Stack.Screen
+            name="PromotionQR"
+            component={PromotionQRScreen}
+            options={{ headerShown: false, presentation: "fullScreenModal" }}
+          />
+          <Stack.Screen
+            name="ScanQR"
+            component={ScanQRScreen}
+            options={{ headerShown: false, presentation: "fullScreenModal" }}
+          />
+          <Stack.Screen
+            name="CreateFlashPromotion"
+            component={CreateFlashPromotionScreen}
+            options={{ headerShown: false, presentation: "modal" }}
+          />
+          <Stack.Screen
+            name="CreateCommonPromotion"
+            component={CreateCommonPromotionScreen}
+            options={{ headerShown: false, presentation: "modal" }}
+          />
+          <Stack.Screen
+            name="BarMenu"
+            component={BarMenuScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="ActivePromotions"
+            component={ActivePromotionsScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="OrderCart"
+            component={OrderCartScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="OrderPayment"
+            component={OrderPaymentScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="PromotionCart"
+            component={PromotionCartScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="CommonPromotions"
+            component={CommonPromotionsScreen}
+            options={{ headerShown: false }}
+          />
+        </>
+      ) : (
+        <>
+          <Stack.Screen
+            name="Login"
+            component={LoginScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="Signup"
+            component={SignupScreen}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="VerifyPhone"
+            component={VerifyPhoneScreen}
+            options={{ headerShown: false }}
+          />
+        </>
+      )}
+    </Stack.Navigator>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  headerContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: Spacing.lg,
-    paddingBottom: Spacing.md,
-  },
-  list: {
-    padding: Spacing.lg,
-  },
-  card: {
-    borderRadius: BorderRadius.xl,
-    marginBottom: Spacing.lg,
-    overflow: 'hidden',
-  },
-  image: {
-    width: '100%',
-    height: 180,
-  },
-  content: {
-    padding: Spacing.lg,
-  },
-  header: {
-    marginBottom: Spacing.sm,
-  },
-  businessInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: Spacing.sm,
-    marginBottom: Spacing.md,
-  },
-  footer: {
-    gap: Spacing.sm,
-  },
-  prices: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-  },
-  originalPrice: {
-    textDecorationLine: 'line-through',
-    color: '#999',
-  },
-  discountBadge: {
-    backgroundColor: '#4CAF50',
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
-    borderRadius: BorderRadius.sm,
-  },
-  stock: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  empty: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: Spacing['4xl'],
-  },
-});
