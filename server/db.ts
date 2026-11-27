@@ -18,13 +18,13 @@ function createConnectionConfig() {
       password: url.password,
       database: url.pathname.slice(1), // Remove leading /
       waitForConnections: true,
-      connectionLimit: 5,
+      connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 15),
       maxIdle: 5,
-      idleTimeout: 60000,
+      idleTimeout: 30000,
       queueLimit: 0,
       enableKeepAlive: true,
-      keepAliveInitialDelay: 10000,
-      connectTimeout: 20000,
+      keepAliveInitialDelay: 5000,
+      connectTimeout: 10000,
     };
 
     const urlCharset = url.searchParams.get('charset') || undefined;
@@ -33,15 +33,12 @@ function createConnectionConfig() {
     
     // Handle SSL configuration
     if (url.searchParams.get('ssl-mode') === 'DISABLED') {
-      // Explicitly disable SSL
       config.ssl = false;
       console.log('❌ SSL disabled for MySQL connection');
     } else if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
-      // For localhost, disable SSL by default
       config.ssl = false;
       console.log('🏠 SSL disabled for localhost connection');
     } else {
-      // Add SSL for remote connections
       const caPath = path.join(process.cwd(), 'ca.pem');
       if (fs.existsSync(caPath)) {
         config.ssl = {
@@ -50,13 +47,11 @@ function createConnectionConfig() {
         };
         console.log('📜 Using SSL certificate for MySQL connection');
       } else if (url.searchParams.get('ssl-mode') === 'REQUIRED') {
-        // Use default SSL without custom CA
         config.ssl = {
           rejectUnauthorized: false,
         };
         console.log('🔒 Using SSL without custom CA');
       } else {
-        // For remote connections, accept self-signed certificates
         config.ssl = {
           rejectUnauthorized: false
         };
@@ -76,13 +71,13 @@ function createConnectionConfig() {
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
     waitForConnections: true,
-    connectionLimit: 5,
+    connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 15),
     maxIdle: 5,
-    idleTimeout: 60000,
+    idleTimeout: 30000,
     queueLimit: 0,
     enableKeepAlive: true,
-    keepAliveInitialDelay: 10000,
-    connectTimeout: 20000,
+    keepAliveInitialDelay: 5000,
+    connectTimeout: 10000,
   };
 
   const fallbackCharset = process.env.DB_CHARSET || 'utf8mb4';
@@ -117,7 +112,6 @@ let db: any;
 if (isTest && useDbStubs) {
   console.log('🧪 Test mode: using in-memory stubs for db');
 
-  // Minimal no-op implementations that satisfy the call sites used in tests
   connection = {
     getConnection: async () => ({ release() {} }),
   } as unknown as mysql.Pool;
@@ -137,12 +131,10 @@ if (isTest && useDbStubs) {
   db = drizzle(connection);
 
   if (!isTest) {
-    // Test connection on startup and run migrations
     connection.getConnection()
       .then(async (conn) => {
         console.log('✅ Database connected successfully');
         
-        // Run migrations - add profile_image column if not exists
         try {
           await conn.query(`
             ALTER TABLE users ADD COLUMN profile_image TEXT DEFAULT NULL
