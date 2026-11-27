@@ -31,7 +31,8 @@ export default function ConfirmPromotionScreen({
   route,
 }: ConfirmPromotionScreenProps) {
   const { theme } = useTheme();
-  const { promotion, business } = route.params;
+  const promotion = route?.params?.promotion || ({} as any);
+  const business = route?.params?.business || ({} as any);
 
   const [isLoading, setIsLoading] = useState(false);
   const [timeLeft, setTimeLeft] = useState(60);
@@ -54,6 +55,11 @@ export default function ConfirmPromotionScreen({
   }, [isConfirmed, timeLeft]);
 
   const handleConfirm = async () => {
+    if (!promotion?.id) {
+      Alert.alert("Error", "No se encontró el identificador de la promoción");
+      return;
+    }
+
     setIsLoading(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
@@ -66,7 +72,10 @@ export default function ConfirmPromotionScreen({
         throw new Error(data.error || "No se pudo aceptar la promoción");
       }
 
-      const transactionId = data.transaction.id;
+      const transactionId = data.transaction?.id;
+      if (!transactionId) {
+        throw new Error("No se recibió la transacción de la promoción");
+      }
 
       // 2. Crear la preferencia de pago en Mercado Pago
       const paymentResponse = await apiRequest("POST", "/api/mp/create-payment", {
@@ -94,7 +103,7 @@ export default function ConfirmPromotionScreen({
       }
     } catch (error: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert("Error", error.message || "Error al procesar la promoción");
+      Alert.alert("Error", error?.message || "Error al procesar la promoción");
     } finally {
       setIsLoading(false);
     }
@@ -144,7 +153,7 @@ export default function ConfirmPromotionScreen({
         {/* Promotion Details */}
         <View style={[styles.card, { backgroundColor: theme.card }]}>
           <ThemedText type="h3" style={styles.cardTitle}>
-            {promotion.title}
+            {promotion.title || "Promoción"}
           </ThemedText>
           <ThemedText type="body" style={styles.cardSubtitle}>
             {business?.name || promotion.businessName || "Bar"}

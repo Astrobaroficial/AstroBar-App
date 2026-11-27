@@ -19,7 +19,7 @@ export default function CommonPromotionsScreen() {
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const navigation = useNavigation<CommonPromotionsScreenNavigationProp>();
-  
+
   const [promotions, setPromotions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -46,63 +46,84 @@ export default function CommonPromotionsScreen() {
     loadPromotions();
   };
 
-  const renderPromotion = ({ item }: { item: any }) => (
-    <Pressable
-      onPress={() => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        navigation.navigate('PromotionDetail', { promotionId: item.id });
-      }}
-      style={[styles.card, { backgroundColor: theme.card }]}
-    >
-      {item.image && (
-        <RNImage 
-          source={{ uri: item.image }} 
-          style={styles.image}
-          defaultSource={require('../../assets/astrobarbanner.jpg')}
-        />
-      )}
-      
-      <View style={styles.content}>
-        <View style={styles.header}>
-          <ThemedText type="h4" numberOfLines={2}>{item.title}</ThemedText>
-        </View>
+  const handleSelectPromotion = (item: any) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const business = item.business || {
+      id: item.businessId || item.business_id || "",
+      name: item.businessName || item.business_name || "Bar",
+      address: item.businessAddress || item.address || "",
+    };
+    navigation.navigate('ConfirmPromotion', {
+      promotion: item,
+      business,
+    });
+  };
 
-        <ThemedText type="small" style={{ color: theme.textSecondary }} numberOfLines={2}>
-          {item.description}
-        </ThemedText>
+  const renderPromotion = ({ item }: { item: any }) => {
+    const availableStock = Math.max(0, (item.stock || 0) - (item.stockConsumed || 0));
 
-        <View style={styles.businessInfo}>
-          <Feather name="map-pin" size={14} color={theme.textSecondary} />
-          <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-            {item.businessName || item.business?.name || 'Bar'}
+    return (
+      <Pressable
+        onPress={() => handleSelectPromotion(item)}
+        style={({ pressed }) => [
+          styles.card,
+          {
+            backgroundColor: theme.card,
+            opacity: pressed ? 0.9 : 1,
+          },
+        ]}
+      >
+        {item.image ? (
+          <RNImage
+            source={{ uri: item.image }}
+            style={styles.image}
+          />
+        ) : null}
+
+        <View style={styles.content}>
+          <View style={styles.header}>
+            <ThemedText type="h4" numberOfLines={2}>{item.title}</ThemedText>
+          </View>
+
+          <ThemedText type="small" style={{ color: theme.textSecondary }} numberOfLines={2}>
+            {item.description}
           </ThemedText>
-        </View>
 
-        <View style={styles.footer}>
-          <View style={styles.prices}>
-            <ThemedText type="small" style={styles.originalPrice}>
-              ${item.originalPrice}
+          <View style={styles.businessInfo}>
+            <Feather name="map-pin" size={14} color={theme.textSecondary} />
+            <ThemedText type="small" style={{ color: theme.textSecondary, marginLeft: 4 }}>
+              {item.businessName || item.business?.name || 'Bar'}
             </ThemedText>
-            <ThemedText type="h3" style={{ color: '#4CAF50' }}>
-              ${item.promoPrice}
-            </ThemedText>
-            <View style={styles.discountBadge}>
-              <ThemedText type="caption" style={{ color: '#FFFFFF' }}>
-                -{item.discountPercentage}%
+          </View>
+
+          <View style={styles.footer}>
+            <View style={styles.prices}>
+              <ThemedText type="small" style={styles.originalPrice}>
+                ${item.originalPrice}
+              </ThemedText>
+              <ThemedText type="h3" style={{ color: '#4CAF50' }}>
+                ${item.promoPrice}
+              </ThemedText>
+              {item.discountPercentage ? (
+                <View style={styles.discountBadge}>
+                  <ThemedText type="caption" style={{ color: '#FFFFFF' }}>
+                    -{item.discountPercentage}%
+                  </ThemedText>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.stock}>
+              <Feather name="package" size={14} color={theme.textSecondary} />
+              <ThemedText type="caption" style={{ color: theme.textSecondary, marginLeft: 4 }}>
+                {availableStock} disponibles
               </ThemedText>
             </View>
           </View>
-
-          <View style={styles.stock}>
-            <Feather name="package" size={14} color={theme.textSecondary} />
-            <ThemedText type="caption" style={{ color: theme.textSecondary, marginLeft: 4 }}>
-              {item.stock - item.stockConsumed} disponibles
-            </ThemedText>
-          </View>
         </View>
-      </View>
-    </Pressable>
-  );
+      </Pressable>
+    );
+  };
 
   return (
     <LinearGradient
@@ -122,7 +143,7 @@ export default function CommonPromotionsScreen() {
       <FlatList
         data={promotions}
         renderItem={renderPromotion}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => String(item.id)}
         contentContainerStyle={styles.list}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={AstroBarColors.primary} />
