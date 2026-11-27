@@ -10,6 +10,7 @@ import { Image } from "expo-image";
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
 import { useToast } from "@/contexts/ToastContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { Spacing, BorderRadius } from "@/constants/theme";
 import { apiRequest } from "@/lib/query-client";
 
@@ -21,16 +22,18 @@ interface Product {
   description?: string;
   image?: string;
   isAvailable: boolean;
+  businessId?: string;
 }
 
 export default function CreateCommonPromotionScreen({ route }: any) {
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const { showToast } = useToast();
+  const { user } = useAuth();
   const navigation = useNavigation<any>();
   const editPromotion = route?.params?.editPromotion;
   const isEditing = !!editPromotion;
-  
+
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [showProductSelector, setShowProductSelector] = useState(false);
@@ -42,14 +45,26 @@ export default function CreateCommonPromotionScreen({ route }: any) {
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [customImage, setCustomImage] = useState("");
 
- useEffect(() => {
+  useEffect(() => {
     loadProducts();
     if (isEditing && editPromotion) {
-      setDiscountedPrice(editPromotion.promoPrice.toString());
-      setStock(editPromotion.stock.toString());
+      setDiscountedPrice(String(editPromotion.promoPrice ?? ""));
+      setStock(String(editPromotion.stock ?? ""));
       setStartDate(formatDateTime(new Date(editPromotion.startTime)));
       setEndDate(formatDateTime(new Date(editPromotion.endTime)));
       setCustomImage(editPromotion.image || "");
+      if (editPromotion.productId) {
+        setSelectedProduct({
+          id: editPromotion.productId,
+          name: editPromotion.title?.replace(" - Promoción", "") || "Producto",
+          category: "",
+          price: Number(editPromotion.originalPrice) || Number(editPromotion.promoPrice) || 1,
+          description: editPromotion.description || "",
+          image: editPromotion.image,
+          isAvailable: true,
+          businessId: editPromotion.businessId,
+        });
+      }
     } else {
       const now = new Date();
       const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
@@ -67,8 +82,15 @@ export default function CreateCommonPromotionScreen({ route }: any) {
     try {
       const response = await apiRequest("GET", "/api/business/products");
       const data = await response.json();
-      if (data.success) {
-        setProducts(data.products.filter((p: Product) => p.isAvailable));
+      if (data.success && Array.isArray(data.products)) {
+        const available = data.products.filter((p: Product) => p.isAvailable);
+        setProducts(available);
+        if (isEditing && editPromotion?.productId) {
+          const matched = available.find((p: Product) => p.id === editPromotion.productId);
+          if (matched) {
+            setSelectedProduct(matched);
+          }
+        }
       }
     } catch (error) {
       console.error("Error loading products:", error);
@@ -84,45 +106,73 @@ export default function CreateCommonPromotionScreen({ route }: any) {
     }
 
     const discountPrice = parseFloat(discountedPrice);
-    if (discountPrice >= selectedProduct.price) {
+    const parsedStock = parseInt(stock, 10);
+
+    if (Number.isNaN(discountPrice) || discountPrice <= 0) {
+      Alert.alert("Error", "Ingresá un precio promocional válido");
+      return;
+    }
+
+    if (Number.isNaN(parsedStock) || parsedStock <= 0) {
+      Alert.alert("Error", "Ingresá un stock válido mayor a 0");
+      return;
+    }
+
+    if (!isEditing && discountPrice >= selectedProduct.price) {
       Alert.alert("Error", "El precio promocional debe ser menor al precio original");
       return;
     }
 
     const start = new Date(startDate);
     const end = new Date(endDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      Alert.alert("Error", "Revisá el formato de las fechas (YYYY-MM-DDTHH:MM)");
+      return;
+    }
     if (start >= end) {
       Alert.alert("Error", "La fecha de fin debe ser posterior a la fecha de inicio");
       return;
     }
 
+    const resolvedBusinessId =
+      selectedProduct.businessId ||
+      editPromotion?.businessId ||
+      (user as any)?.businessId ||
+      "";
+
     setLoading(true);
     try {
-      const promotionData = {
-        businessId: "",
+      const promotionData: Record<string, any> = {
+        productId: selectedProduct.id,
         title: `${selectedProduct.name} - Promoción`,
         description: selectedProduct.description || `Promoción de ${selectedProduct.name}`,
         type: "common",
         originalPrice: selectedProduct.price,
         promoPrice: discountPrice,
-        stock: parseInt(stock),
+        stock: parsedStock,
         startTime: start.toISOString(),
         endTime: end.toISOString(),
-        image: customImage || selectedProduct.image
+        image: customImage || selectedProduct.image,
       };
-      
+
+      if (resolvedBusinessId) {
+        promotionData.businessId = resolvedBusinessId;
+      }
+
       const url = isEditing ? `/api/promotions/${editPromotion.id}` : "/api/promotions";
       const method = isEditing ? "PUT" : "POST";
       const response = await apiRequest(method, url, promotionData);
       const data = await response.json();
-      
-      if (data.success) {
+
+      if (response.ok && data.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         showToast(isEditing ? "Promoción actualizada" : "Promoción creada", "success");
         navigation.goBack();
+      } else {
+        Alert.alert("Error", data.error || data.message || "No se pudo guardar la promoción");
       }
     } catch (error: any) {
-      Alert.alert("Error", "No se pudo guardar la promoción");
+      Alert.alert("Error", error?.message || "No se pudo guardar la promoción");
     } finally {
       setLoading(false);
     }

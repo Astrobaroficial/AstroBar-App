@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { View, Text, StyleSheet, FlatList, RefreshControl, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { Image } from 'expo-image';
@@ -33,33 +33,64 @@ export default function BusinessPromotionsPanel() {
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const isFetchingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
-  const loadPromotions = async () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadPromotions = useCallback(async (isManualRefresh = false) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+
+    if (isManualRefresh && isMountedRef.current) {
+      setRefreshing(true);
+    }
+
     try {
       const response = await apiRequest('GET', '/api/business/promotions');
       const data = await response.json();
+
+      if (!isMountedRef.current) return;
+
       if (data.success) {
         setPromotions(data.promotions || []);
+        setLoadError(null);
+      } else {
+        setLoadError(data.error || 'No se pudieron actualizar las promociones');
       }
     } catch (error: any) {
-      console.error('Error loading promotions:', error);
-      Alert.alert('Error', 'Error al cargar promociones');
+      if (!isMountedRef.current) return;
+      console.warn('Error loading promotions:', error?.message || error);
+      setLoadError('Sin conexión o servidor ocupado al actualizar');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      isFetchingRef.current = false;
+      if (isMountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  };
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadPromotions();
-    }, [])
+      loadPromotions(false);
+    }, [loadPromotions])
   );
 
   useEffect(() => {
-    const interval = setInterval(loadPromotions, 30000);
+    const interval = setInterval(() => {
+      if (isMountedRef.current) {
+        loadPromotions(false);
+      }
+    }, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadPromotions]);
 
   const getTimeRemaining = (endTime: string) => {
     const end = new Date(endTime).getTime();
@@ -81,7 +112,7 @@ export default function BusinessPromotionsPanel() {
       const result = await response.json();
 
       if (result.success) {
-        loadPromotions();
+        await loadPromotions(false);
         Alert.alert('Éxito', `Promoción ${!currentStatus ? 'activada' : 'pausada'}`);
       } else {
         Alert.alert('Error', result.error || 'Error al actualizar');
@@ -101,7 +132,7 @@ export default function BusinessPromotionsPanel() {
         const result = await response.json();
 
         if (result.success) {
-          loadPromotions();
+          await loadPromotions(false);
           window.alert('Promoción eliminada exitosamente');
         } else {
           window.alert('Error: ' + (result.error || 'Error al eliminar'));
@@ -126,7 +157,7 @@ export default function BusinessPromotionsPanel() {
               const result = await response.json();
 
               if (result.success) {
-                loadPromotions();
+                await loadPromotions(false);
                 Alert.alert('Éxito', 'Promoción eliminada');
               } else {
                 Alert.alert('Error', result.error || 'Error al eliminar');
@@ -251,7 +282,7 @@ export default function BusinessPromotionsPanel() {
 
   return (
     <View style={styles.container}>
-      {/* 🪐 CONTROL SUPERIOR PURGADO Y SANADO EN TEXTO PLANO */}
+      {/* CONTROL SUPERIOR */}
       <View style={styles.topNav}>
         <TouchableOpacity style={[styles.navButton, styles.navButtonActive]} onPress={() => {}}>
           <Feather name="volume-2" size={18} color="#00f2fe" />
@@ -269,7 +300,7 @@ export default function BusinessPromotionsPanel() {
         </TouchableOpacity>
       </View>
 
-      {/* 📊 PANEL DE RESUMEN METÓDICO */}
+      {/* PANEL DE RESUMEN */}
       <View style={styles.summary}>
         <View style={styles.summaryItem}>
           <Text style={styles.summaryValue}>{promotions.filter(p => p.isActive).length || 0}</Text>
@@ -289,6 +320,15 @@ export default function BusinessPromotionsPanel() {
         </View>
       </View>
 
+      {loadError && (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorBannerText}>{loadError}</Text>
+          <TouchableOpacity onPress={() => loadPromotions(true)}>
+            <Text style={styles.retryText}>Reintentar</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       <FlatList
         data={promotions}
         renderItem={renderPromotion}
@@ -296,10 +336,11 @@ export default function BusinessPromotionsPanel() {
         contentContainerStyle={styles.list}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => {
-            setRefreshing(true);
-            loadPromotions();
-          }} tintColor="#00f2fe" />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadPromotions(true)}
+            tintColor="#00f2fe"
+          />
         }
         ListEmptyComponent={
           <View style={styles.empty}>
@@ -312,7 +353,7 @@ export default function BusinessPromotionsPanel() {
         }
       />
 
-      {/* 🚀 FAB CONTAINER */}
+      {/* FAB CONTAINER */}
       <View style={styles.fabContainer}>
         <TouchableOpacity
           style={[styles.fab, styles.flashFab]}
@@ -362,7 +403,6 @@ const getStyles = (theme: any, insets: any) => StyleSheet.create({
     includeFontPadding: false,
   },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  loadingText: { color: '#00f2fe', fontSize: 15, fontWeight: '700' },
   summary: {
     flexDirection: 'row',
     paddingVertical: Spacing.md,
@@ -373,6 +413,18 @@ const getStyles = (theme: any, insets: any) => StyleSheet.create({
   summaryItem: { flex: 1, alignItems: 'center', borderRightWidth: 1, borderColor: 'rgba(255,255,255,0.05)' },
   summaryValue: { fontSize: 22, fontWeight: '900', color: '#FFF' },
   summaryLabel: { fontSize: 11, color: '#94a3b8', marginTop: 2, fontWeight: '600', textTransform: 'uppercase' },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(255, 76, 76, 0.14)',
+    borderBottomWidth: 1,
+    borderColor: 'rgba(255, 76, 76, 0.35)',
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.sm,
+  },
+  errorBannerText: { color: '#fca5a5', fontSize: 12, fontWeight: '600', flex: 1, marginRight: Spacing.sm },
+  retryText: { color: '#00f2fe', fontSize: 12, fontWeight: '800' },
   list: { padding: Spacing.lg, paddingBottom: 100 },
   card: {
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
