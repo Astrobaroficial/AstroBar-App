@@ -47,12 +47,13 @@ app.use(cors({
 
 // Rate limiting
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === 'production' ? 100 : 10000,
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  max: process.env.NODE_ENV === 'production' ? 1200 : 10000,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: 'Too many requests from this IP'
 });
 app.use('/api/', limiter);
-
 // Request logging
 app.use((req, res, next) => {
   const originalSend = res.send;
