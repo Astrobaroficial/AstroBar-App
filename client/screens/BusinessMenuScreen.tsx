@@ -14,6 +14,7 @@ import {
 import { Feather } from "@expo/vector-icons";
 import { useNavigation, useFocusEffect, useRoute } from "@react-navigation/native";
 import { apiRequest } from "@/lib/query-client";
+import { useBusiness } from "@/contexts/BusinessContext";
 import { Spacing, BorderRadius, Shadows } from "@/constants/theme";
 import * as ImagePicker from "expo-image-picker";
 import * as Haptics from "expo-haptics";
@@ -34,7 +35,9 @@ interface Product {
 export default function BusinessMenuScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const routeBusinessId: string | undefined = route?.params?.businessId;
+  const { selectedBusiness } = useBusiness();
+  const activeBusinessId: string | undefined =
+    selectedBusiness?.id || route?.params?.businessId;
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,6 +58,7 @@ export default function BusinessMenuScreen() {
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isMountedRef = useRef(true);
+  const prevBusinessIdRef = useRef<string | undefined>(activeBusinessId);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -63,13 +67,22 @@ export default function BusinessMenuScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    if (prevBusinessIdRef.current !== activeBusinessId) {
+      prevBusinessIdRef.current = activeBusinessId;
+      setProducts([]);
+      setLimits(null);
+      setLoading(true);
+    }
+  }, [activeBusinessId]);
+
   const buildBusinessRoute = useCallback(
     (baseRoute: string) => {
-      if (!routeBusinessId) return baseRoute;
+      if (!activeBusinessId) return baseRoute;
       const sep = baseRoute.includes("?") ? "&" : "?";
-      return `${baseRoute}${sep}businessId=${encodeURIComponent(routeBusinessId)}`;
+      return `${baseRoute}${sep}businessId=${encodeURIComponent(activeBusinessId)}`;
     },
-    [routeBusinessId]
+    [activeBusinessId]
   );
 
   const handlePickImage = async () => {
@@ -171,10 +184,10 @@ export default function BusinessMenuScreen() {
 
         if (data.success) {
           const list: Product[] = Array.isArray(data.products) ? data.products : [];
-          const filteredByBusiness = routeBusinessId
+          const filteredByBusiness = activeBusinessId
             ? list.filter((p) => {
                 const pid = p.businessId || p.business_id;
-                return !pid || String(pid) === String(routeBusinessId);
+                return !pid || String(pid) === String(activeBusinessId);
               })
             : list;
           setProducts(filteredByBusiness);
@@ -192,7 +205,7 @@ export default function BusinessMenuScreen() {
         }
       }
     },
-    [buildBusinessRoute, routeBusinessId]
+    [buildBusinessRoute, activeBusinessId]
   );
 
   useFocusEffect(
@@ -600,8 +613,8 @@ export default function BusinessMenuScreen() {
                       image: newProduct.image || getDefaultImage(newProduct.category),
                       isAvailable: true,
                     };
-                    if (routeBusinessId) {
-                      productData.businessId = routeBusinessId;
+                    if (activeBusinessId) {
+                      productData.businessId = activeBusinessId;
                     }
                     const response = await apiRequest(
                       "POST",
@@ -810,8 +823,8 @@ export default function BusinessMenuScreen() {
                         getDefaultImage(newProduct.category),
                       isAvailable: editingProduct.isAvailable,
                     };
-                    if (routeBusinessId) {
-                      productData.businessId = routeBusinessId;
+                    if (activeBusinessId) {
+                      productData.businessId = activeBusinessId;
                     }
                     const response = await apiRequest(
                       "PUT",

@@ -1,6 +1,6 @@
 ﻿import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { apiRequest } from "@/lib/query-client";
+import { apiRequest, setActiveBusinessId, queryClient } from "@/lib/query-client";
 import { useAuth } from "./AuthContext";
 
 export interface Business {
@@ -31,7 +31,7 @@ interface BusinessContextType {
   businesses: Business[];
   selectedBusiness: Business | null;
   isLoading: boolean;
-  selectBusiness: (business: Business | null) => void;
+  selectBusiness: (business: Business | null) => Promise<void>;
   loadBusinesses: () => Promise<void>;
   createBusiness: (data: Partial<Business>) => Promise<Business>;
   updateBusiness: (id: string, data: Partial<Business>) => Promise<void>;
@@ -49,113 +49,117 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
   const [selectedBusiness, setSelectedBusiness] = useState<Business | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
+  const applySelectedBusiness = useCallback(async (business: Business | null) => {
+    setSelectedBusiness(business);
+    setActiveBusinessId(business?.id || null);
+    if (business) {
+      await AsyncStorage.setItem(SELECTED_BUSINESS_KEY, business.id);
+    } else {
+      await AsyncStorage.removeItem(SELECTED_BUSINESS_KEY);
+    }
+  }, []);
+
   const loadBusinesses = useCallback(async () => {
     if (!user || user.role !== "business_owner") {
       setBusinesses([]);
-      setSelectedBusiness(null);
+      await applySelectedBusiness(null);
       return;
     }
 
     setIsLoading(true);
     try {
       const response = await apiRequest("GET", "/api/business/my-businesses");
-      
-      // Handle 404 gracefully - user might not have businesses yet
+
       if (response.status === 404) {
-        console.log("No businesses found for user");
         setBusinesses([]);
-        setSelectedBusiness(null);
+        await applySelectedBusiness(null);
         return;
       }
-      
+
       const data = await response.json();
-      
-      if (data.success && data.businesses) {
+
+      if (data.success && Array.isArray(data.businesses) && data.businesses.length > 0) {
         setBusinesses(data.businesses);
-        
+
         const savedId = await AsyncStorage.getItem(SELECTED_BUSINESS_KEY);
-        if (savedId) {
-          const saved = data.businesses.find((b: Business) => b.id === savedId);
-          if (saved) {
-            setSelectedBusiness(saved);
-          } else if (data.businesses.length > 0) {
-            setSelectedBusiness(data.businesses[0]);
-          }
-        } else if (data.businesses.length > 0) {
-          setSelectedBusiness(data.businesses[0]);
-        }
+        const match = savedId
+          ? data.businesses.find((b: Business) => String(b.id) === String(savedId))
+          : null;
+
+        await applySelectedBusiness(match || data.businesses[0]);
       } else {
-        // No businesses found
         setBusinesses([]);
-        setSelectedBusiness(null);
+        await applySelectedBusiness(null);
       }
     } catch (error) {
-      console.log("Error loading businesses (user may not have any):", error);
+      console.log("Error loading businesses:", error);
       setBusinesses([]);
-      setSelectedBusiness(null);
+      await applySelectedBusiness(null);
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [user, applySelectedBusiness]);
 
   useEffect(() => {
     if (user?.role === "business_owner") {
       loadBusinesses();
+    } else {
+      setBusinesses([]);
+      applySelectedBusiness(null);
     }
-  }, [user?.id, user?.role]);
+  }, [user?.id, user?.role, loadBusinesses, applySelectedBusiness]);
 
   const selectBusiness = async (business: Business | null) => {
-    setSelectedBusiness(business);
-    if (business) {
-      await AsyncStorage.setItem(SELECTED_BUSINESS_KEY, business.id);
-    } else {
-      await AsyncStorage.removeItem(SELECTED_BUSINESS_KEY);
-    }
+    await applySelectedBusiness(business);
+    queryClient.invalidateQueries();
   };
 
   const createBusiness = async (data: Partial<Business>): Promise<Business> => {
     const response = await apiRequest("POST", "/api/business/create", data);
     const result = await response.json();
-    
+
     if (!result.success) {
       throw new Error(result.error || "Error al crear negocio");
     }
-    
+
     await loadBusinesses();
+    if (result.business) {
+      await applySelectedBusiness(result.business);
+    }
     return result.business;
   };
 
   const updateBusiness = async (id: string, data: Partial<Business>) => {
     const response = await apiRequest("PUT", `/api/business/${id}`, data);
     const result = await response.json();
-    
+
     if (!result.success) {
       throw new Error(result.error || "Error al actualizar negocio");
     }
-    
+
     await loadBusinesses();
   };
 
   const deleteBusiness = async (id: string) => {
     const response = await apiRequest("DELETE", `/api/business/${id}`);
     const result = await response.json();
-    
+
     if (!result.success) {
       throw new Error(result.error || "Error al eliminar negocio");
     }
-    
+
     if (selectedBusiness?.id === id) {
-      const remaining = businesses.filter(b => b.id !== id);
-      setSelectedBusiness(remaining.length > 0 ? remaining[0] : null);
+      const remaining = businesses.filter((b) => b.id !== id);
+      await applySelectedBusiness(remaining.length > 0 ? remaining[0] : null);
     }
-    
+
     await loadBusinesses();
   };
 
   const getBusinessStats = async (businessId: string): Promise<BusinessStats> => {
     const response = await apiRequest("GET", `/api/business/${businessId}/stats`);
     const data = await response.json();
-    
+
     return {
       pendingOrders: data.pendingOrders || 0,
       todayOrders: data.todayOrders || 0,

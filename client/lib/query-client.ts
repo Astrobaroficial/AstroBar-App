@@ -15,6 +15,26 @@ let tokenCacheTime = 0;
 const TOKEN_CACHE_DURATION = 5000; // 5 seconds
 const REQUEST_TIMEOUT_MS = 12000; // 12 seconds
 
+let activeBusinessIdCache: string | null = null;
+
+export function setActiveBusinessId(businessId: string | null) {
+  activeBusinessIdCache = businessId;
+}
+
+async function getActiveBusinessId(): Promise<string | null> {
+  if (activeBusinessIdCache) return activeBusinessIdCache;
+  try {
+    const AsyncStorage = require("@react-native-async-storage/async-storage").default;
+    const saved = await AsyncStorage.getItem("@AstroBar_selected_business");
+    if (saved) {
+      activeBusinessIdCache = saved;
+    }
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
 async function getAuthToken(forceRefresh = false): Promise<string | null> {
   if (!forceRefresh && tokenCache && Date.now() - tokenCacheTime < TOKEN_CACHE_DURATION) {
     return tokenCache;
@@ -72,6 +92,7 @@ async function fetchWithTimeout(
 }
 
 function isRetryableStatus(status: number): boolean {
+  // Nunca reintentar 429 ni errores 4xx
   return status === 502 || status === 503 || status === 504;
 }
 
@@ -81,8 +102,30 @@ async function throwIfResNotOk(res: Response) {
       clearTokenCache();
     }
     const text = (await res.text()) || res.statusText;
+    if (res.status === 429) {
+      throw new Error("429: Demasiadas solicitudes al servidor. Esperá unos segundos.");
+    }
     throw new Error(`${res.status}: ${text}`);
   }
+}
+
+async function buildHeaders(includeJsonBody: boolean): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJsonBody) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const token = await getAuthToken();
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const activeBusinessId = await getActiveBusinessId();
+  if (activeBusinessId) {
+    headers["x-business-id"] = activeBusinessId;
+  }
+
+  return headers;
 }
 
 export async function apiRequest(
@@ -94,15 +137,7 @@ export async function apiRequest(
   const cleanRoute = route.replace(/^\//, "");
   const url = `${baseUrl}/${cleanRoute}`;
 
-  const token = await getAuthToken();
-
-  const headers: Record<string, string> = {};
-  if (data !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
+  const headers = await buildHeaders(data !== undefined);
 
   const init: RequestInit = {
     method,
@@ -115,16 +150,19 @@ export async function apiRequest(
   try {
     res = await fetchWithTimeout(url, init);
     if (isRetryableStatus(res.status)) {
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 500));
       const refreshedToken = await getAuthToken(true);
       if (refreshedToken) {
         headers["Authorization"] = `Bearer ${refreshedToken}`;
       }
       res = await fetchWithTimeout(url, { ...init, headers });
     }
-  } catch (err) {
-    // Reintenta una vez ante corte momentáneo de conexión o timeout
-    await new Promise((r) => setTimeout(r, 400));
+  } catch (err: any) {
+    // Reintenta una vez solo ante error de red o timeout (nunca ante 429)
+    if (String(err?.message || "").startsWith("429")) {
+      throw err;
+    }
+    await new Promise((r) => setTimeout(r, 500));
     const refreshedToken = await getAuthToken(true);
     if (refreshedToken) {
       headers["Authorization"] = `Bearer ${refreshedToken}`;
@@ -146,15 +184,7 @@ export async function apiRequestRaw(
   const cleanRoute = route.replace(/^\//, "");
   const url = `${baseUrl}/${cleanRoute}`;
 
-  const token = await getAuthToken();
-
-  const headers: Record<string, string> = {};
-  if (data !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
+  const headers = await buildHeaders(data !== undefined);
 
   return fetchWithTimeout(url, {
     method,
@@ -174,12 +204,7 @@ export const getQueryFn: <T>(options: {
     const cleanRoute = queryKey.join("/").replace(/^\//, "");
     const url = `${baseUrl}/${cleanRoute}`;
 
-    const token = await getAuthToken();
-
-    const headers: Record<string, string> = {};
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    const headers = await buildHeaders(false);
 
     const res = await fetchWithTimeout(url, {
       headers,
@@ -203,7 +228,10 @@ export const queryClient = new QueryClient({
       refetchOnWindowFocus: false,
       staleTime: 5 * 60 * 1000, // 5 minutos
       gcTime: 10 * 60 * 1000, // 10 minutos
-      retry: 1,
+      retry: (failureCount, error: any) => {
+        if (String(error?.message || "").startsWith("429")) return false;
+        return failureCount < 1;
+      },
     },
     mutations: {
       retry: false,
