@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { View, Text, StyleSheet, FlatList, RefreshControl, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
 import { Ionicons, Feather } from '@expo/vector-icons';
@@ -13,16 +14,35 @@ import { Spacing, BorderRadius, AstroBarColors, Shadows } from "@/constants/them
 interface Promotion {
   id: string;
   title: string;
-  type: 'flash' | 'common';
+  type?: string;
+  promotionType?: string;
+  promotion_type?: string;
+  isFlash?: boolean;
+  is_flash?: boolean;
   promoPrice: number;
   stock: number;
-  stockConsumed: number;
-  stockRemaining: number;
+  stockConsumed?: number;
+  stock_consumed?: number;
+  stockRemaining?: number;
+  stock_remaining?: number;
   startTime: string;
   endTime: string;
   isActive: boolean;
   image?: string;
 }
+
+const isFlashPromo = (p: Promotion): boolean => {
+  const rawType = String(p.type || p.promotionType || p.promotion_type || '').toLowerCase().trim();
+  return rawType === 'flash' || Boolean(p.isFlash) || Boolean(p.is_flash);
+};
+
+const getRemainingStock = (p: Promotion): number => {
+  if (typeof p.stockRemaining === 'number') return Math.max(0, p.stockRemaining);
+  if (typeof p.stock_remaining === 'number') return Math.max(0, p.stock_remaining);
+  const total = Number(p.stock) || 0;
+  const consumed = Number(p.stockConsumed ?? p.stock_consumed) || 0;
+  return Math.max(0, total - consumed);
+};
 
 export default function BusinessPromotionsPanel() {
   const { theme } = useTheme();
@@ -172,13 +192,17 @@ export default function BusinessPromotionsPanel() {
   };
 
   const renderPromotion = ({ item }: { item: Promotion }) => {
-    const stockPercentage = item.stock > 0 ? (item.stockRemaining / item.stock) * 100 : 0;
+    const flash = isFlashPromo(item);
+    const totalStock = Number(item.stock) || 0;
+    const remainingStock = getRemainingStock(item);
+    const consumedStock = Number(item.stockConsumed ?? item.stock_consumed) || Math.max(0, totalStock - remainingStock);
+    const stockPercentage = totalStock > 0 ? Math.min(100, (remainingStock / totalStock) * 100) : 0;
     const isLowStock = stockPercentage < 20;
     const timeRemaining = getTimeRemaining(item.endTime);
     const isExpired = timeRemaining === 'Expirada';
 
     return (
-      <View style={[styles.card, item.type === 'flash' && styles.flashCard, !item.isActive && styles.inactiveCard]}>
+      <View style={[styles.card, flash && styles.flashCard, !item.isActive && styles.inactiveCard]}>
         {item.image && (
           <Image
             source={{ uri: item.image }}
@@ -189,7 +213,7 @@ export default function BusinessPromotionsPanel() {
         <View style={styles.header}>
           <View style={styles.titleRow}>
             <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-            {item.type === 'flash' && (
+            {flash && (
               <View style={styles.flashBadge}>
                 <Ionicons name="flash" size={10} color="#05080f" />
                 <Text style={styles.flashText}>FLASH</Text>
@@ -204,7 +228,7 @@ export default function BusinessPromotionsPanel() {
           <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
             {!isExpired && (
               <TouchableOpacity
-                onPress={() => navigation.navigate(item.type === 'flash' ? 'CreateFlashPromotion' : 'CreateCommonPromotion', { editPromotion: item })}
+                onPress={() => navigation.navigate(flash ? 'CreateFlashPromotion' : 'CreateCommonPromotion', { editPromotion: item })}
                 style={[styles.statusBtn, { backgroundColor: 'rgba(0, 242, 254, 0.15)', borderWidth: 1, borderColor: '#00f2fe' }]}
               >
                 <Ionicons name="pencil" size={14} color="#00f2fe" />
@@ -235,12 +259,12 @@ export default function BusinessPromotionsPanel() {
           <View style={styles.stat}>
             <Text style={styles.statLabel}>Stock</Text>
             <Text style={[styles.statValue, isLowStock && styles.lowStock]}>
-              {item.stockRemaining}/{item.stock}
+              {remainingStock}/{totalStock}
             </Text>
-            {isLowStock && item.stockRemaining > 0 && (
+            {isLowStock && remainingStock > 0 && (
               <Text style={styles.alertText}>¡Bajo!</Text>
             )}
-            {item.stockRemaining === 0 && (
+            {remainingStock === 0 && (
               <Text style={styles.alertText}>Agotado</Text>
             )}
           </View>
@@ -250,7 +274,7 @@ export default function BusinessPromotionsPanel() {
           </View>
           <View style={styles.stat}>
             <Text style={styles.statLabel}>Precio</Text>
-            <Text style={[styles.statValue, { color: '#39ff14' }]}>${item.promoPrice.toFixed(2)}</Text>
+            <Text style={[styles.statValue, { color: '#39ff14' }]}>${Number(item.promoPrice || 0).toFixed(2)}</Text>
           </View>
         </View>
 
@@ -265,7 +289,7 @@ export default function BusinessPromotionsPanel() {
         </View>
 
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Vendidos: {item.stockConsumed}</Text>
+          <Text style={styles.footerText}>Vendidos: {consumedStock}</Text>
           <Text style={styles.footerText}>Inicio: {new Date(item.startTime).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</Text>
         </View>
       </View>
@@ -308,13 +332,13 @@ export default function BusinessPromotionsPanel() {
         </View>
         <View style={styles.summaryItem}>
           <Text style={[styles.summaryValue, { color: '#a855f7' }]}>
-            {promotions.filter(p => p.type === 'flash' && p.isActive).length || 0}
+            {promotions.filter(p => isFlashPromo(p) && p.isActive).length || 0}
           </Text>
           <Text style={styles.summaryLabel}>Flash</Text>
         </View>
         <View style={styles.summaryItem}>
           <Text style={styles.summaryValue}>
-            {promotions.reduce((sum, p) => sum + (p.stockRemaining || p.stock || 0), 0)}
+            {promotions.reduce((sum, p) => sum + getRemainingStock(p), 0)}
           </Text>
           <Text style={styles.summaryLabel}>Stock Total</Text>
         </View>

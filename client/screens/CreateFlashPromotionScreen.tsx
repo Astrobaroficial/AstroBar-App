@@ -10,6 +10,7 @@ import { Image } from "expo-image";
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
 import { useToast } from "@/contexts/ToastContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { Spacing, BorderRadius, Shadows } from "@/constants/theme";
 import { apiRequest } from "@/lib/query-client";
 
@@ -21,9 +22,9 @@ interface Product {
   description?: string;
   image?: string;
   isAvailable: boolean;
+  businessId?: string;
 }
 
-// 🪐 TIPADO ESTRICTO DE RUTAS PARA EVITAR CRASHES NATIVOS
 type RootStackParamList = {
   CreateFlashPromotion: { editPromotion?: any };
 };
@@ -35,14 +36,14 @@ export default function CreateFlashPromotionScreen() {
   const { theme } = useTheme();
   const navigation = useNavigation<any>();
   const route = useRoute<CreateFlashPromotionRouteProp>();
-  
-  // Seguro anti-crasheos si el ToastContext no está inicializado en este árbol de navegación
+  const { user } = useAuth();
+
   const toastContext = useToast();
   const showToast = toastContext?.showToast || console.log;
 
   const editPromotion = route?.params?.editPromotion;
   const isEditing = !!editPromotion;
-  
+
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [showProductSelector, setShowProductSelector] = useState(false);
@@ -61,6 +62,18 @@ export default function CreateFlashPromotionScreen() {
       setDiscountedPrice(editPromotion.promoPrice?.toString() || "");
       setStock(editPromotion.stock?.toString() || "");
       setCustomImage(editPromotion.image || "");
+      if (editPromotion.productId) {
+        setSelectedProduct({
+          id: editPromotion.productId,
+          name: editPromotion.title?.replace(" - Promoción Flash", "") || "Producto",
+          category: "",
+          price: Number(editPromotion.originalPrice) || Number(editPromotion.promoPrice) || 1,
+          description: editPromotion.description || "",
+          image: editPromotion.image,
+          isAvailable: true,
+          businessId: editPromotion.businessId,
+        });
+      }
     }
   }, [editPromotion, isEditing]);
 
@@ -74,8 +87,8 @@ export default function CreateFlashPromotionScreen() {
     try {
       const response = await apiRequest("GET", "/api/business/limits");
       const data = await response.json();
-      
-      if (data.success && data.limits) {
+
+      if (data.success && data.limits?.flashPromotions) {
         if (!data.limits.flashPromotions.canAdd) {
           Alert.alert(
             "Límite alcanzado",
@@ -93,12 +106,11 @@ export default function CreateFlashPromotionScreen() {
     try {
       const response = await apiRequest("GET", "/api/business/products");
       const data = await response.json();
-      if (data.success && data.products) {
+      if (data.success && Array.isArray(data.products)) {
         const availableProducts = data.products.filter((p: Product) => p.isAvailable);
         setProducts(availableProducts);
-        
-        // Si estamos editando, auto-seleccionamos el producto correspondiente
-        if (isEditing && editPromotion) {
+
+        if (isEditing && editPromotion?.productId) {
           const found = availableProducts.find((p: Product) => p.id === editPromotion.productId);
           if (found) setSelectedProduct(found);
         }
@@ -117,41 +129,64 @@ export default function CreateFlashPromotionScreen() {
     }
 
     const discountPrice = parseFloat(discountedPrice);
-    if (discountPrice >= selectedProduct.price) {
+    const parsedStock = parseInt(stock, 10);
+
+    if (Number.isNaN(discountPrice) || discountPrice <= 0) {
+      Alert.alert("Error", "Ingresá un precio promocional válido");
+      return;
+    }
+
+    if (Number.isNaN(parsedStock) || parsedStock <= 0) {
+      Alert.alert("Error", "Ingresá un stock válido mayor a 0");
+      return;
+    }
+
+    if (!isEditing && discountPrice >= selectedProduct.price) {
       Alert.alert("Error", "El precio promocional debe ser menor al precio original");
       return;
     }
 
+    const resolvedBusinessId =
+      selectedProduct.businessId ||
+      editPromotion?.businessId ||
+      (user as any)?.businessId ||
+      "";
+
     setLoading(true);
     try {
-      const promotionData = {
-        businessId: "",
+      const now = new Date();
+      const promotionData: Record<string, any> = {
+        productId: selectedProduct.id,
         title: `${selectedProduct.name} - Promoción Flash`,
         description: selectedProduct.description || `Promoción flash de ${selectedProduct.name}`,
         type: "flash",
         originalPrice: selectedProduct.price,
         promoPrice: discountPrice,
-        stock: parseInt(stock),
-        startTime: new Date().toISOString(),
-        endTime: new Date(Date.now() + duration * 60 * 1000).toISOString(),
-        image: customImage || selectedProduct.image
+        stock: parsedStock,
+        startTime: now.toISOString(),
+        endTime: new Date(now.getTime() + duration * 60 * 1000).toISOString(),
+        image: customImage || selectedProduct.image,
       };
-      
+
+      if (resolvedBusinessId) {
+        promotionData.businessId = resolvedBusinessId;
+      }
+
       const url = isEditing ? `/api/promotions/${editPromotion.id}` : "/api/promotions";
       const method = isEditing ? "PUT" : "POST";
       const response = await apiRequest(method, url, promotionData);
       const data = await response.json();
-      
-      if (data.success) {
+
+      if (response.ok && data.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         showToast(isEditing ? "Promoción actualizada" : "Promoción flash creada", "success");
         navigation.goBack();
       } else {
-        Alert.alert("Error", data.error || "Ocurrió un problema en el servidor");
+        Alert.alert("Error", data.error || data.message || "Ocurrió un problema en el servidor");
       }
     } catch (error: any) {
       console.error("Error:", error);
-      Alert.alert("Error", error.message || "No se pudo guardar la promoción");
+      Alert.alert("Error", error?.message || "No se pudo guardar la promoción");
     } finally {
       setLoading(false);
     }
@@ -340,29 +375,29 @@ const styles = StyleSheet.create({
   backButtonNative: { width: 38, height: 38, borderRadius: 19, backgroundColor: "rgba(255,255,255,0.04)", justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", marginBottom: Spacing.md },
   screenTitle: { fontSize: 22, fontWeight: '900', color: '#FFF' },
   screenSubtitle: { fontSize: 13, color: '#94a3b8', marginTop: 2, marginBottom: Spacing.xl, fontWeight: '500' },
-  
+
   formCardNative: { padding: Spacing.lg, borderRadius: BorderRadius.lg, backgroundColor: "rgba(15, 23, 42, 0.55)", borderWidth: 1.5, borderColor: "rgba(255,255,255,0.06)" },
   inputLabelNative: { fontSize: 13, fontWeight: "700", color: "#cbd5e1", marginBottom: 6, marginTop: Spacing.md },
   inputNative: { height: 48, backgroundColor: "rgba(5, 8, 15, 0.4)", borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, fontSize: 15, color: "#FFF", borderWidth: 1, borderColor: "rgba(255,255,255,0.1)" },
-  
+
   productSelectorNative: { height: 52, paddingHorizontal: Spacing.md, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: "rgba(255,255,255,0.1)", backgroundColor: "rgba(5, 8, 15, 0.4)", flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   selectedProductNative: { flexDirection: "row", alignItems: "center", flex: 1 },
   selectedProductImageNative: { width: 36, height: 36, borderRadius: BorderRadius.sm },
-  
+
   durationRowNative: { flexDirection: "row", gap: Spacing.sm, marginTop: 4 },
   durationButtonNative: { flex: 1, height: 46, borderRadius: BorderRadius.md, alignItems: "center", justifyContent: "center", borderWidth: 1 },
   durationActiveNative: { backgroundColor: '#a855f7', borderColor: '#a855f7' },
   durationInactiveNative: { backgroundColor: 'rgba(5, 8, 15, 0.4)', borderColor: 'rgba(255,255,255,0.1)' },
   durationTextNative: { fontSize: 14, fontWeight: '800' },
-  
+
   createButtonNative: { flexDirection: "row", height: 50, borderRadius: BorderRadius.full, alignItems: "center", justifyContent: "center", marginTop: Spacing.xl, ...Shadows.md, shadowColor: "#a855f7", shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 },
   createButtonTextNative: { color: "#05080f", fontWeight: "900", fontSize: 15, letterSpacing: 0.3 },
-  
+
   modalOverlayNative: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(5, 8, 15, 0.85)", justifyContent: "center", alignItems: "center", padding: 20 },
   modalContentNative: { width: "100%", maxWidth: 400, borderRadius: BorderRadius.xl, padding: 20, maxHeight: "75%", backgroundColor: '#0b111e', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   modalHeaderNative: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: Spacing.lg, paddingBottom: Spacing.sm, borderBottomWidth: 1, borderColor: 'rgba(255,255,255,0.06)' },
   closeModalBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(255,255,255,0.04)', alignItems: 'center', justifyContent: 'center' },
-  
+
   productCardNative: { flexDirection: "row", alignItems: "center", padding: Spacing.sm, borderRadius: BorderRadius.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: "rgba(255,255,255,0.06)", backgroundColor: "rgba(15, 23, 42, 0.4)" },
   productImageNative: { width: 46, height: 46, borderRadius: BorderRadius.sm },
   emptyProductsNative: { alignItems: "center", justifyContent: "center", paddingVertical: 40 },
