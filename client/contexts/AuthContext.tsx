@@ -1,24 +1,22 @@
-﻿import React, { createContext, useContext, useState, useEffect } from "react";
+﻿import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as LocalAuthentication from "expo-local-authentication";
-import { Platform, View, StyleSheet, Dimensions } from "react-native";
+import { AppState, View, StyleSheet, Dimensions } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Image } from "expo-image";
-import Animated, { 
-  useSharedValue, 
-  useAnimatedStyle, 
-  withRepeat, 
-  withTiming, 
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withRepeat,
+  withTiming,
   withDelay,
-  withSpring 
+  withSpring,
 } from "react-native-reanimated";
 
-import { apiRequest } from "@/lib/query-client";
+import { apiRequest, clearTokenCache } from "@/lib/query-client";
 import { User, UserRole } from "@/types";
 import { ThemedText } from "@/components/ThemedText";
-import { AstroBarColors } from "@/constants/theme";
 
-// 🪐 RUTA RELATIVA REAL
 import astrobarLogoImg from "../../assets/astrobarlogo.jpg";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
@@ -101,11 +99,73 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const textOpacity = useSharedValue(0);
   const textY = useSharedValue(15);
 
+  const persistSession = useCallback(async (newUser: User, authToken?: string | null) => {
+    const resolvedToken = authToken || newUser.token || null;
+    const mergedUser: User = {
+      ...newUser,
+      token: resolvedToken || undefined,
+    };
+
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(mergedUser));
+    if (resolvedToken) {
+      await AsyncStorage.setItem("token", resolvedToken);
+    }
+    clearTokenCache();
+    setUser(mergedUser);
+    setToken(resolvedToken);
+    return mergedUser;
+  }, []);
+
+  const rehydrateStoredSession = useCallback(async () => {
+    try {
+      const stored = await AsyncStorage.getItem(STORAGE_KEY);
+      const directToken = await AsyncStorage.getItem("token");
+
+      if (stored) {
+        const userData = JSON.parse(stored);
+        const resolvedToken = userData.token || directToken || null;
+        setUser(userData);
+        setToken(resolvedToken);
+        if (resolvedToken && !directToken) {
+          await AsyncStorage.setItem("token", resolvedToken);
+        }
+        clearTokenCache();
+      } else if (directToken) {
+        setToken(directToken);
+        clearTokenCache();
+      }
+
+      const pendingPhone = await AsyncStorage.getItem(PENDING_PHONE_KEY);
+      if (pendingPhone) {
+        setPendingVerificationPhone(pendingPhone);
+      }
+    } catch (error) {
+      console.error("Error rehydrating session:", error);
+    }
+  }, []);
+
   useEffect(() => {
-    loadUser();
+    const init = async () => {
+      await rehydrateStoredSession();
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      setIsLoading(false);
+    };
+    init();
     checkBiometricAvailability();
     generateSplashStars();
-  }, []);
+  }, [rehydrateStoredSession]);
+
+  // Rehidrata token y limpia cache de red cuando la app vuelve de segundo plano
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextAppState) => {
+      if (nextAppState === "active") {
+        rehydrateStoredSession();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [rehydrateStoredSession]);
 
   const generateSplashStars = () => {
     const generated = Array.from({ length: 35 }).map((_, i) => ({
@@ -144,38 +204,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loadUser = async () => {
-    try {
-      const stored = await AsyncStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const userData = JSON.parse(stored);
-        setUser(userData);
-        setToken(userData.token || null);
-        
-        if (userData.token) {
-          await AsyncStorage.setItem("token", userData.token);
-        }
-      }
-      
-      const pendingPhone = await AsyncStorage.getItem(PENDING_PHONE_KEY);
-      if (pendingPhone) {
-        setPendingVerificationPhone(pendingPhone);
-      }
-      
-      await new Promise((resolve) => setTimeout(resolve, 1600));
-    } catch (error) {
-      console.error("Error loading user:", error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const requestPhoneLogin = async (phone: string): Promise<{ userNotFound?: boolean; requiresVerification?: boolean }> => {
     const normalizedPhone = normalizePhone(phone);
     const response = await apiRequest("POST", "/api/auth/send-code", { phone: normalizedPhone });
     const data = await response.json();
 
-    if (data.userNotFound) { return { userNotFound: true }; }
+    if (data.userNotFound) {
+      return { userNotFound: true };
+    }
 
     await AsyncStorage.setItem(PENDING_PHONE_KEY, normalizedPhone);
     setPendingVerificationPhone(normalizedPhone);
@@ -183,13 +219,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginWithPassword = async (identifier: string, password: string): Promise<{ success: boolean; requiresVerification?: boolean; user?: User }> => {
-    const isEmail = identifier.includes('@');
-    
+    const isEmail = identifier.includes("@");
+
     if (isEmail) {
       const response = await apiRequest("POST", "/api/auth/dev-email-login", { email: identifier, password });
       const data = await response.json();
 
-      if (!data.success) { throw new Error(data.error || "Credenciales incorrectas"); }
+      if (!data.success) {
+        throw new Error(data.error || "Credenciales incorrectas");
+      }
 
       const newUser: User = {
         id: data.user.id,
@@ -202,13 +240,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         token: data.token,
       };
 
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newUser));
-      await AsyncStorage.setItem("token", data.token);
-      setUser(newUser);
-      return { success: true, user: newUser };
+      const savedUser = await persistSession(newUser, data.token);
+      return { success: true, user: savedUser };
     }
 
-    const phoneResult = await requestPhoneLogin(identifier);
+    await requestPhoneLogin(identifier);
     return { success: false, requiresVerification: true };
   };
 
@@ -216,7 +252,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const response = await apiRequest("POST", "/api/auth/phone-signup", { name, role, phone, email, password });
     const data = await response.json();
 
-    if (!data.success) { throw new Error(data.error || "Error al crear la cuenta"); }
+    if (!data.success) {
+      throw new Error(data.error || "Error al crear la cuenta");
+    }
 
     if (data.requiresVerification) {
       await AsyncStorage.setItem(PENDING_PHONE_KEY, phone);
@@ -245,12 +283,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       token: data.token,
     };
 
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newUser));
-    await AsyncStorage.setItem("token", data.token);
+    const savedUser = await persistSession(newUser, data.token);
     await AsyncStorage.removeItem(PENDING_PHONE_KEY);
-    setUser(newUser);
     setPendingVerificationPhone(null);
-    return newUser;
+    return savedUser;
   };
 
   const resendVerification = async (phone: string) => {
@@ -289,9 +325,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         preferences: { theme: "system", accentColor: "#00C853" },
       };
 
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newUser));
-      await AsyncStorage.setItem("token", data.token);
-      setUser(newUser);
+      await persistSession(newUser, data.token);
       return true;
     } catch (error) {
       return false;
@@ -341,10 +375,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await AsyncStorage.removeItem(STORAGE_KEY);
     await AsyncStorage.removeItem("token");
     await AsyncStorage.removeItem(PENDING_PHONE_KEY);
-    try {
-      const { clearTokenCache } = await import("@/lib/query-client");
-      clearTokenCache();
-    } catch (error) {}
+    clearTokenCache();
     setUser(null);
     setToken(null);
     setPendingVerificationPhone(null);
