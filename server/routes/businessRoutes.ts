@@ -132,7 +132,10 @@ router.get("/test", (req, res) => {
 
 router.get("/my-businesses", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    const ownerBusinesses = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id));
+    const ownerBusinesses = await db
+      .select()
+      .from(businesses)
+      .where(and(eq(businesses.ownerId, req.user!.id), eq(businesses.isActive, true)));
     res.json({ success: true, businesses: ownerBusinesses });
   } catch (error: any) {
     console.error("My businesses error:", error);
@@ -268,7 +271,7 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
       success: true,
       dashboard: {
         business,
-        isOpen: business.isActive,
+        isOpen: Boolean(business.isOpen),
         pendingOrders: Number(pendingTransactions.length) || 0,
         todayOrders: Number(todayTransactions.length) || 0,
         todayRevenue: Number(todayRevenue) || 0,
@@ -666,10 +669,11 @@ router.post("/create", authenticateToken, requireRole("business_owner"), async (
       address: address || "Buenos Aires, Argentina",
       phone: phone || "",
       image: image || "",
-      latitude: -34.6037,
-      longitude: -58.3816,
+      latitude: "-34.6037",
+      longitude: "-58.3816",
       ownerId: req.user!.id,
       isActive: true,
+      isOpen: true,
       isVerified: false,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -738,11 +742,13 @@ router.put("/settings", authenticateToken, requireRole("business_owner"), async 
     const business = await resolveOwnerBusiness(req.user!.id, requestedBusinessId);
     if (!business) return res.status(404).json({ error: "Business not found" });
 
+    const nextIsOpen = Boolean(isOpen);
+
     await db
       .update(businesses)
-      .set({ isActive: isOpen, updatedAt: new Date() })
+      .set({ isOpen: nextIsOpen, updatedAt: new Date() })
       .where(eq(businesses.id, business.id));
-    res.json({ success: true, isOpen });
+    res.json({ success: true, isOpen: nextIsOpen });
   } catch (error: any) {
     console.error("Update settings error:", error);
     res.status(500).json({ error: error.message });
@@ -784,15 +790,15 @@ router.put("/:id", authenticateToken, requireRole("business_owner"), async (req,
         address: address || "",
         phone: phone || "",
         image: image || "",
-        latitude: latitude !== undefined ? parseFloat(latitude) : null,
-        longitude: longitude !== undefined ? parseFloat(longitude) : null,
+        latitude: latitude !== undefined ? String(latitude) : null,
+        longitude: longitude !== undefined ? String(longitude) : null,
         isActive: true,
+        isOpen: true,
         createdAt: new Date(),
         updatedAt: new Date(),
       };
 
       insertData.ownerId = req.user!.id;
-      insertData.owner_id = req.user!.id;
 
       await db.insert(businesses).values(insertData);
       const [newBusiness] = await db
@@ -816,15 +822,15 @@ router.put("/:id", authenticateToken, requireRole("business_owner"), async (req,
       address: address !== undefined ? address : existingBusiness.address,
       phone: phone !== undefined ? phone : existingBusiness.phone,
       image: image !== undefined ? image : existingBusiness.image,
-      latitude: latitude !== undefined ? parseFloat(latitude) : existingBusiness.latitude,
-      longitude: longitude !== undefined ? parseFloat(longitude) : existingBusiness.longitude,
+      latitude: latitude !== undefined ? String(latitude) : existingBusiness.latitude,
+      longitude: longitude !== undefined ? String(longitude) : existingBusiness.longitude,
       updatedAt: new Date(),
     };
 
     await db.update(businesses).set(updatedBusiness).where(eq(businesses.id, existingBusiness.id));
     return res.json({
       success: true,
-      business: updatedBusiness,
+      business: { ...existingBusiness, ...updatedBusiness },
       message: "Bar actualizado correctamente",
     });
   } catch (error: any) {
@@ -881,6 +887,7 @@ router.delete("/:id", authenticateToken, async (req, res) => {
       .update(businesses)
       .set({
         isActive: false,
+        isOpen: false,
         updatedAt: new Date(),
       })
       .where(eq(businesses.id, id));
@@ -1074,6 +1081,7 @@ router.get("/", async (req, res) => {
 
     const enrichedBusinesses = await Promise.all(
       allBusinesses.map(async (business) => {
+        const isOpen = Boolean(business.isOpen);
         const flashPromos = await db
           .select()
           .from(promotions)
@@ -1086,7 +1094,7 @@ router.get("/", async (req, res) => {
               gte(promotions.endTime, now)
             )
           );
-        const hasFlashPromo = flashPromos.length > 0;
+        const hasFlashPromo = isOpen && flashPromos.length > 0;
         let distance = null;
 
         if (lat && lng) {
@@ -1107,11 +1115,11 @@ router.get("/", async (req, res) => {
         return {
           ...business,
           hasFlashPromo,
-          flashPromoCount: flashPromos.length,
+          flashPromoCount: isOpen ? flashPromos.length : 0,
           distance,
           openingSoon: false,
           timeUntilOpen: null,
-          isOpen: business.isActive,
+          isOpen,
         };
       })
     );

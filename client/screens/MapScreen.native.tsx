@@ -34,12 +34,9 @@ const isBarOpenNow = (bar: any): boolean => {
   return false;
 };
 
-const getPinStateImage = (bar: any, isOpen: boolean, showFlashBolt: boolean) => {
-  if (showFlashBolt && bar.hasFlashPromo && isOpen) {
+const getPinStateImage = (isOpen: boolean, hasActiveFlash: boolean) => {
+  if (hasActiveFlash) {
     return require("@/assets/Images/pin-hot.png");
-  }
-  if (isOpen) {
-    return require("@/assets/Images/pin-open.png");
   }
   return require("@/assets/Images/pin-open.png");
 };
@@ -87,23 +84,24 @@ const TrackedMarker = memo(
         zIndex={markerZIndex}
       >
         <View style={styles.markerWrapper}>
-          <Image
-            source={getPinStateImage(bar, isOpen, showFlashBolt)}
-            style={[
-              { width: 32, height: 32 },
-              !isOpen && { tintColor: "#788396", opacity: 0.72 },
-            ]}
-            resizeMode="contain"
-            onLoad={() => {
-              if (Platform.OS === "android") {
-                setTimeout(() => setTracksViewChanges(false), 200);
-              }
-            }}
-          />
-          {hasActiveFlash && (
-            <View style={styles.flashBoltBadge}>
-              <Feather name="zap" size={12} color="#05080f" />
+          {hasActiveFlash ? (
+            <View style={styles.flashSingleIcon}>
+              <Feather name="zap" size={18} color="#05080f" />
             </View>
+          ) : (
+            <Image
+              source={getPinStateImage(isOpen, false)}
+              style={[
+                { width: 32, height: 32 },
+                !isOpen && { tintColor: "#788396", opacity: 0.72 },
+              ]}
+              resizeMode="contain"
+              onLoad={() => {
+                if (Platform.OS === "android") {
+                  setTimeout(() => setTracksViewChanges(false), 200);
+                }
+              }}
+            />
           )}
         </View>
       </Marker>
@@ -146,7 +144,6 @@ export default function MapScreenNative() {
   const navigation = useNavigation<MapScreenNavigationProp>();
   const mapRef = useRef<MapView>(null);
 
-  // Solo usuarios normales ven el rayito de promo flash en el mapa
   const isStandardCustomer = !user?.role || user.role === "customer";
 
   const [isLoading, setIsLoading] = useState(true);
@@ -494,20 +491,17 @@ const styles = StyleSheet.create({
   errorTitle: { marginTop: Spacing.md, marginBottom: Spacing.xs },
   errorText: { textAlign: "center", paddingHorizontal: Spacing.xl },
   markerWrapper: {
-    width: 42,
-    height: 42,
+    width: 36,
+    height: 36,
     justifyContent: "center",
     alignItems: "center",
   },
-  flashBoltBadge: {
-    position: "absolute",
-    top: -2,
-    right: -2,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+  flashSingleIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: "#FFD700",
-    borderWidth: 1.5,
+    borderWidth: 2,
     borderColor: "#05080f",
     justifyContent: "center",
     alignItems: "center",
@@ -556,7 +550,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: 'center',
     paddingVertical: Spacing.md,
     borderRadius: BorderRadius.lg,
   },
