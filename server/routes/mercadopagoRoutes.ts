@@ -2,29 +2,40 @@ import express from "express";
 import { authenticateToken, requireRole } from "../authMiddleware";
 import { mercadopagoAccounts, promotionTransactions, businesses } from "@shared/schema-mysql";
 import { db } from "../db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
-import { MercadoPagoConfig, Preference } from 'mercadopago'; // ✅ SDK Oficial v2
+import { MercadoPagoConfig, Preference } from "mercadopago";
 
 const router = express.Router();
 
-// Configuración de Mercado Pago unificada
 const MP_CLIENT_ID = process.env.MERCADO_PAGO_CLIENT_ID || "";
 const MP_CLIENT_SECRET = process.env.MERCADO_PAGO_CLIENT_SECRET || "";
-const BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "https://astrobar-app-production-4821.up.railway.app";
+const BASE_URL =
+  process.env.EXPO_PUBLIC_BACKEND_URL ||
+  process.env.BACKEND_URL ||
+  "https://astrobar-app-production-4821.up.railway.app";
 const MP_REDIRECT_URI = `${BASE_URL}/api/mp/callback`;
-const MP_ACCESS_TOKEN_ENV = process.env.MERCADO_PAGO_ACCESS_TOKEN || ""; // Token Maestro de backup
+const MP_ACCESS_TOKEN_ENV = process.env.MERCADO_PAGO_ACCESS_TOKEN || "";
+
+function normalizeCommissionRate(rawValue: unknown): number {
+  const num = Number(rawValue);
+  if (!Number.isFinite(num) || num <= 0) return 0.3;
+  return num > 1 ? num / 100 : num;
+}
 
 // ==========================================
 // 1. OAUTH - Iniciar vinculación de cuenta MP (Bares o Admin)
 // ==========================================
-// 🚀 Eliminado el restrictivo requireRole("business_owner") para permitir paso a admins
 router.get("/connect", authenticateToken, async (req, res) => {
   try {
-    let stateParam = "PLATFORM"; // ID especial para la cuenta recaudadora maestra del Admin
+    let stateParam = "PLATFORM";
 
     if (req.user!.role === "business_owner") {
-      const [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+      const [business] = await db
+        .select()
+        .from(businesses)
+        .where(eq(businesses.ownerId, req.user!.id))
+        .limit(1);
       if (!business) {
         return res.status(404).json({ error: "Negocio no encontrado" });
       }
@@ -61,7 +72,7 @@ router.get("/callback", async (req, res) => {
     try {
       const parsedState = JSON.parse(decodeURIComponent(state as string));
       targetId = parsedState.businessId || state;
-    } catch (e) {
+    } catch {
       targetId = state as string;
     }
 
@@ -69,7 +80,6 @@ router.get("/callback", async (req, res) => {
       return res.status(400).send("Sesión de autorización inválida o expirada.");
     }
 
-    // Intercambio directo del código por el Access Token
     const tokenResponse = await fetch("https://api.mercadopago.com/oauth/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -82,21 +92,26 @@ router.get("/callback", async (req, res) => {
       }),
     });
 
-    const tokenData = await tokenResponse.json();
+    const tokenData: any = await tokenResponse.json();
 
     if (!tokenData.access_token) {
       console.error("Respuesta fallida de MP Token:", tokenData);
-      throw new Error(tokenData.message || "No se pudo obtener el token de acceso de Mercado Pago.");
+      throw new Error(
+        tokenData.message || "No se pudo obtener el token de acceso de Mercado Pago."
+      );
     }
 
-    // 🛡️ VALIDACIÓN: Evitar que 2 bares conecten la misma cuenta
     const existingAccounts = await db
       .select()
       .from(mercadopagoAccounts)
       .where(eq(mercadopagoAccounts.mpUserId, String(tokenData.user_id)))
       .limit(1);
 
-    if (existingAccounts.length > 0 && existingAccounts[0].businessId !== targetId && targetId !== "PLATFORM") {
+    if (
+      existingAccounts.length > 0 &&
+      existingAccounts[0].businessId !== targetId &&
+      targetId !== "PLATFORM"
+    ) {
       return res.status(400).send(`
         <!DOCTYPE html>
         <html lang="es">
@@ -123,7 +138,6 @@ router.get("/callback", async (req, res) => {
       `);
     }
 
-    // Limpiar vinculaciones previas e insertar nuevas credenciales
     await db.delete(mercadopagoAccounts).where(eq(mercadopagoAccounts.businessId, targetId));
 
     const accountId = uuidv4();
@@ -187,14 +201,22 @@ router.get("/status", authenticateToken, async (req, res) => {
     let targetId = "PLATFORM";
 
     if (req.user!.role === "business_owner") {
-      const [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+      const [business] = await db
+        .select()
+        .from(businesses)
+        .where(eq(businesses.ownerId, req.user!.id))
+        .limit(1);
       if (!business) return res.status(404).json({ error: "Negocio no encontrado" });
       targetId = business.id;
     } else if (req.user!.role !== "admin" && req.user!.role !== "super_admin") {
       return res.status(403).json({ error: "No tienes permisos" });
     }
 
-    const [mpAccount] = await db.select().from(mercadopagoAccounts).where(eq(mercadopagoAccounts.businessId, targetId)).limit(1);
+    const [mpAccount] = await db
+      .select()
+      .from(mercadopagoAccounts)
+      .where(eq(mercadopagoAccounts.businessId, targetId))
+      .limit(1);
 
     if (!mpAccount) {
       return res.json({ success: true, connected: false });
@@ -221,7 +243,11 @@ router.post("/disconnect", authenticateToken, async (req, res) => {
     let targetId = "PLATFORM";
 
     if (req.user!.role === "business_owner") {
-      const [business] = await db.select().from(businesses).where(eq(businesses.ownerId, req.user!.id)).limit(1);
+      const [business] = await db
+        .select()
+        .from(businesses)
+        .where(eq(businesses.ownerId, req.user!.id))
+        .limit(1);
       if (!business) return res.status(404).json({ error: "Negocio no encontrado" });
       targetId = business.id;
     } else if (req.user!.role !== "admin" && req.user!.role !== "super_admin") {
@@ -244,57 +270,69 @@ router.post("/create-payment", authenticateToken, async (req, res) => {
   try {
     const { transactionId } = req.body;
 
-    const [transaction] = await db.select().from(promotionTransactions).where(eq(promotionTransactions.id, transactionId)).limit(1);
-    
+    if (!transactionId) {
+      return res.status(400).json({ error: "transactionId requerido" });
+    }
+
+    const [transaction] = await db
+      .select()
+      .from(promotionTransactions)
+      .where(eq(promotionTransactions.id, transactionId))
+      .limit(1);
+
     if (!transaction) {
       return res.status(404).json({ error: "Transacción no encontrada" });
     }
 
-    // Obtener cuenta MP del Bar
-    const [barAccount] = await db.select().from(mercadopagoAccounts).where(eq(mercadopagoAccounts.businessId, transaction.businessId)).limit(1);
+    const [barAccount] = await db
+      .select()
+      .from(mercadopagoAccounts)
+      .where(eq(mercadopagoAccounts.businessId, transaction.businessId))
+      .limit(1);
 
-    if (!barAccount || !barAccount.accessToken) {
-      return res.status(400).json({ error: "El bar aún no vinculó su cuenta de Mercado Pago para recibir ventas." });
+    if (!barAccount || !barAccount.accessToken || !barAccount.isActive) {
+      return res.status(400).json({
+        error: "El bar aún no vinculó su cuenta de Mercado Pago para recibir ventas.",
+      });
     }
 
-    // 🚀 Recuperar cuenta MP de la Plataforma vinculada por el Admin
-    const [platformAccount] = await db.select().from(mercadopagoAccounts).where(eq(mercadopagoAccounts.businessId, "PLATFORM")).limit(1);
+    const [platformAccount] = await db
+      .select()
+      .from(mercadopagoAccounts)
+      .where(eq(mercadopagoAccounts.businessId, "PLATFORM"))
+      .limit(1);
     const activePlatformToken = platformAccount?.accessToken || MP_ACCESS_TOKEN_ENV;
 
     if (!activePlatformToken) {
-       return res.status(500).json({ error: "La plataforma AstroBar no tiene una cuenta recaudadora maestra configurada." });
+      return res.status(500).json({
+        error: "La plataforma AstroBar no tiene una cuenta recaudadora maestra configurada.",
+      });
     }
 
-    // Inicializar SDK de MP con el token real de la plataforma en la BD
-    const dynamicPlatformClient = new MercadoPagoConfig({ accessToken: activePlatformToken });
-
-    const { sql } = await import("drizzle-orm");
     const commissionResult: any = await db.execute(sql`
       SELECT platform_commission
       FROM business_commissions
       WHERE business_id = ${transaction.businessId}
       LIMIT 1
     `);
-    
-    let commissionRate = 0.30;
-    if (commissionResult && commissionResult[0] && commissionResult[0][0] && commissionResult[0][0].platform_commission) {
-      commissionRate = parseFloat(commissionResult[0][0].platform_commission) / 100;
+
+    const commissionRows = Array.isArray(commissionResult[0]) ? commissionResult[0] : commissionResult;
+    const commissionRate = normalizeCommissionRate(commissionRows?.[0]?.platform_commission);
+
+    const totalAmount = Number(transaction.amountPaid) || 0;
+    if (totalAmount <= 0) {
+      return res.status(400).json({ error: "Monto de pago inválido" });
     }
 
-    const totalAmount = Number(transaction.amountPaid); 
-    const platformFee = Number(transaction.platformCommission) || (totalAmount * commissionRate); 
-    const businessAmount = totalAmount - platformFee; 
+    const rawFee =
+      Number(transaction.platformCommission) > 0
+        ? Number(transaction.platformCommission)
+        : Number((totalAmount * commissionRate).toFixed(2));
+    const platformFee = rawFee > 0 && rawFee < totalAmount ? Number(rawFee.toFixed(2)) : 0;
+    const businessAmount = Number((totalAmount - platformFee).toFixed(2));
 
-    const sellerMpUserId = Number(barAccount.mpUserId);
-    let platformUserId: number | null = null;
-    try {
-      const tokenParts = activePlatformToken.split('-');
-      if (tokenParts.length > 1 && !isNaN(Number(tokenParts[1]))) {
-        platformUserId = Number(tokenParts[1]);
-      }
-    } catch (e) {
-      console.warn("Could not parse platform user ID");
-    }
+    // Usar el accessToken del vendedor (bar) con marketplace_fee para que la comisión vaya a la app/plataforma
+    const sellerClient = new MercadoPagoConfig({ accessToken: barAccount.accessToken });
 
     const preferenceBody: any = {
       items: [
@@ -303,33 +341,45 @@ router.post("/create-payment", authenticateToken, async (req, res) => {
           title: "Promoción AstroBar",
           quantity: 1,
           unit_price: totalAmount,
-          currency_id: 'ARS'
+          currency_id: "ARS",
         },
       ],
-      marketplace_fee: platformFee, // Comisión retenida para AstroBar
       external_reference: String(transaction.id),
       notification_url: `${BASE_URL}/api/mp/webhook`,
       back_urls: {
-        success: `astrobar://payment-success`,
-        failure: `astrobar://payment-failure`,
-        pending: `astrobar://payment-pending`,
+        success: `astrobar://payment-success?transactionId=${transaction.id}`,
+        failure: `astrobar://payment-failure?transactionId=${transaction.id}`,
+        pending: `astrobar://payment-pending?transactionId=${transaction.id}`,
       },
       auto_return: "approved",
+      metadata: {
+        transaction_id: String(transaction.id),
+        business_id: String(transaction.businessId),
+        seller_mp_user_id: String(barAccount.mpUserId),
+        platform_fee: platformFee,
+        business_amount: businessAmount,
+      },
     };
 
-    // Solo se incluye sponsor_id si no es la misma cuenta de la plataforma probando
-    if (!platformUserId || platformUserId !== sellerMpUserId) {
-      preferenceBody.sponsor_id = sellerMpUserId;
+    if (platformFee > 0 && String(platformAccount?.mpUserId || "") !== String(barAccount.mpUserId)) {
+      preferenceBody.marketplace_fee = platformFee;
     }
 
-    // Crear preferencia de pago
-    const mpPreference = new Preference(dynamicPlatformClient);
-    const result = await mpPreference.create({ body: preferenceBody });
+    const mpPreference = new Preference(sellerClient);
+    const result: any = await mpPreference.create({ body: preferenceBody });
+
+    await db
+      .update(promotionTransactions)
+      .set({
+        mpPreferenceId: result.id,
+        updatedAt: new Date(),
+      } as any)
+      .where(eq(promotionTransactions.id, transaction.id));
 
     res.json({
       success: true,
       preferenceId: result.id,
-      initPoint: result.init_point, 
+      initPoint: result.init_point,
       commission: `${(commissionRate * 100).toFixed(0)}%`,
       businessAmount,
       platformFee,
@@ -345,31 +395,65 @@ router.post("/create-payment", authenticateToken, async (req, res) => {
 // ==========================================
 router.post("/webhook", async (req, res) => {
   try {
-    const { type, data } = req.body;
+    const type = req.body?.type || req.query?.type || req.query?.topic;
+    const paymentId = req.body?.data?.id || req.query?.["data.id"] || req.query?.id;
 
-    if (type === "payment" && data?.id) {
-      const paymentId = data.id;
-
-      // Obtener el Token Maestro de BD o .env
-      const [platformAccount] = await db.select().from(mercadopagoAccounts).where(eq(mercadopagoAccounts.businessId, "PLATFORM")).limit(1);
+    if ((type === "payment" || type === "payment.updated" || type === "payment.created") && paymentId) {
+      const [platformAccount] = await db
+        .select()
+        .from(mercadopagoAccounts)
+        .where(eq(mercadopagoAccounts.businessId, "PLATFORM"))
+        .limit(1);
       const activePlatformToken = platformAccount?.accessToken || MP_ACCESS_TOKEN_ENV;
 
       const paymentResponse = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
         headers: {
-          "Authorization": `Bearer ${activePlatformToken}`,
+          Authorization: `Bearer ${activePlatformToken}`,
         },
       });
 
-      const payment = await paymentResponse.json();
+      if (!paymentResponse.ok) {
+        console.warn(`⚠️ No se pudo verificar pago ${paymentId} en MP (status ${paymentResponse.status})`);
+        return res.status(200).send("OK");
+      }
 
-      if (payment.status === "approved") {
-        const transactionId = payment.external_reference;
+      const payment: any = await paymentResponse.json();
+      const transactionId = payment?.external_reference;
 
-        await db.update(promotionTransactions)
-          .set({ status: "confirmed" })
-          .where(eq(promotionTransactions.id, transactionId));
+      if (payment?.status === "approved" && transactionId) {
+        const [existingTx] = await db
+          .select()
+          .from(promotionTransactions)
+          .where(eq(promotionTransactions.id, String(transactionId)))
+          .limit(1);
 
-        console.log(`✅ Pago aprobado y confirmado para la transacción ${transactionId}`);
+        if (existingTx) {
+          const paidAmount = Number(payment.transaction_amount || 0);
+          const expectedAmount = Number(existingTx.amountPaid || 0);
+
+          if (expectedAmount > 0 && Math.abs(paidAmount - expectedAmount) > 0.05) {
+            console.warn(
+              `⚠️ Monto discrepante en tx ${transactionId}: MP=${paidAmount}, esperado=${expectedAmount}`
+            );
+          }
+
+          if (existingTx.status !== "confirmed") {
+            await db
+              .update(promotionTransactions)
+              .set({
+                status: "confirmed",
+                mpPaymentId: String(paymentId),
+                updatedAt: new Date(),
+              })
+              .where(eq(promotionTransactions.id, String(transactionId)));
+
+            console.log(
+              `✅ Pago ${paymentId} aprobado y confirmado para transacción ${transactionId} (fee_details: ${JSON.stringify(
+                payment.fee_details || []
+              )})`
+            );
+          }
+        }
       }
     }
 
@@ -385,8 +469,6 @@ router.post("/webhook", async (req, res) => {
 // ==========================================
 router.get("/admin/accounts", authenticateToken, requireRole("admin"), async (req, res) => {
   try {
-    const { sql } = await import("drizzle-orm");
-    
     const result: any = await db.execute(sql`
       SELECT 
         ma.id,

@@ -1,6 +1,6 @@
 import express from "express";
 import { authenticateToken, requireRole } from "../authMiddleware";
-import { businesses, promotionTransactions, products, promotions } from "@shared/schema-mysql";
+import { businesses, promotionTransactions, products, promotions, reviews, users } from "@shared/schema-mysql";
 import { db } from "../db";
 import { eq, desc, and, gte, lte, inArray, sql } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
@@ -25,6 +25,65 @@ function extractBusinessId(req: express.Request, bodyBusinessId?: unknown): stri
   }
 
   return undefined;
+}
+
+async function moderateReviewInput(params: {
+  userId: string;
+  rating: number;
+  comment: string;
+}): Promise<{ allowed: boolean; reason?: string; flagged?: boolean }> {
+  const cleanComment = params.comment.trim();
+  if (!Number.isFinite(params.rating) || params.rating < 1 || params.rating > 5) {
+    return { allowed: false, reason: "La calificación debe ser de 1 a 5 estrellas." };
+  }
+  if (cleanComment.length < 4) {
+    return { allowed: false, reason: "El comentario es demasiado corto." };
+  }
+
+  try {
+    const modModule: any = await import("../reviewModerationService");
+    const service =
+      modModule.reviewModerationService ||
+      modModule.ReviewModerationService ||
+      modModule.default;
+
+    if (typeof service?.moderateReview === "function") {
+      const result = await service.moderateReview({
+        userId: params.userId,
+        rating: params.rating,
+        comment: cleanComment,
+      });
+      if (result && (result.approved === false || result.allowed === false)) {
+        return {
+          allowed: false,
+          reason: result.reason || result.message || "La reseña no pasó el filtro de moderación.",
+          flagged: Boolean(result.flagged),
+        };
+      }
+    }
+  } catch {
+    // Si el servicio no expone moderateReview con esa firma, se aplican las reglas base abajo
+  }
+
+  const recentReviews = await db
+    .select({ id: reviews.id, createdAt: reviews.createdAt })
+    .from(reviews)
+    .where(
+      and(
+        eq(reviews.userId, params.userId),
+        gte(reviews.createdAt, new Date(Date.now() - 60 * 60 * 1000))
+      )
+    );
+
+  if (recentReviews.length >= 5) {
+    return {
+      allowed: false,
+      reason: "Alcanzaste el límite de reseñas por hora. Intentá más tarde.",
+      flagged: true,
+    };
+  }
+
+  return { allowed: true, flagged: false };
 }
 
 // Helper para obtener siempre el bar real activo del dueño y evitar bares fantasma ("Mi Bar")
@@ -836,8 +895,132 @@ router.delete("/:id", authenticateToken, async (req, res) => {
 });
 
 // ==========================================
-// 2. RUTAS PÚBLICAS Y DEBUG
+// 2. RUTAS PÚBLICAS, RESEÑAS Y DEBUG
 // ==========================================
+
+router.get("/:id/reviews", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const rows = await db
+      .select({
+        id: reviews.id,
+        userId: reviews.userId,
+        orderId: reviews.orderId,
+        businessId: reviews.businessId,
+        rating: reviews.rating,
+        comment: reviews.comment,
+        businessResponse: reviews.businessResponse,
+        createdAt: reviews.createdAt,
+        userName: users.name,
+      })
+      .from(reviews)
+      .leftJoin(users, eq(reviews.userId, users.id))
+      .where(and(eq(reviews.businessId, id), eq(reviews.approved, true)))
+      .orderBy(desc(reviews.createdAt))
+      .limit(30);
+
+    res.json({ success: true, reviews: rows });
+  } catch (error: any) {
+    console.error("Get reviews error:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post("/:id/reviews", authenticateToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { rating, comment, orderId } = req.body || {};
+
+    const [business] = await db
+      .select()
+      .from(businesses)
+      .where(eq(businesses.id, id))
+      .limit(1);
+
+    if (!business) {
+      return res.status(404).json({ error: "Business not found" });
+    }
+
+    const numericRating = Number(rating);
+    const cleanComment = typeof comment === "string" ? comment.trim() : "";
+
+    const moderation = await moderateReviewInput({
+      userId: req.user!.id,
+      rating: numericRating,
+      comment: cleanComment,
+    });
+
+    if (!moderation.allowed) {
+      return res.status(400).json({
+        success: false,
+        error: moderation.reason || "Reseña rechazada por moderación.",
+      });
+    }
+
+    const reviewId = uuidv4();
+    const resolvedOrderId =
+      typeof orderId === "string" && orderId.trim() ? orderId.trim() : `direct-${uuidv4()}`;
+
+    await db.insert(reviews).values({
+      id: reviewId,
+      userId: req.user!.id,
+      orderId: resolvedOrderId,
+      businessId: id,
+      rating: numericRating,
+      comment: cleanComment,
+      approved: true,
+      flagged: Boolean(moderation.flagged),
+      createdAt: new Date(),
+    });
+
+    const approvedReviews = await db
+      .select({ rating: reviews.rating })
+      .from(reviews)
+      .where(and(eq(reviews.businessId, id), eq(reviews.approved, true)));
+
+    const totalCount = approvedReviews.length;
+    const avgRating =
+      totalCount > 0
+        ? approvedReviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / totalCount
+        : numericRating;
+
+    // En schema-mysql.ts businesses.rating está en escala 0-50 (0.0-5.0 * 10)
+    const scaledRating = Math.round(avgRating * 10);
+
+    await db
+      .update(businesses)
+      .set({
+        rating: scaledRating,
+        totalRatings: totalCount,
+        updatedAt: new Date(),
+      })
+      .where(eq(businesses.id, id));
+
+    const [reviewer] = await db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, req.user!.id))
+      .limit(1);
+
+    res.json({
+      success: true,
+      review: {
+        id: reviewId,
+        businessId: id,
+        userId: req.user!.id,
+        userName: reviewer?.name || "Cliente",
+        rating: numericRating,
+        comment: cleanComment,
+        createdAt: new Date().toISOString(),
+      },
+      rating: scaledRating,
+      totalRatings: totalCount,
+    });
+  } catch (error: any) {
+    console.error("Create review error:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
 
 router.get("/debug-commission-test", async (req, res) => {
   try {
@@ -908,12 +1091,12 @@ router.get("/", async (req, res) => {
 
         if (lat && lng) {
           const R = 6371;
-          const dLat = ((business.latitude - Number(lat)) * Math.PI) / 180;
-          const dLon = ((business.longitude - Number(lng)) * Math.PI) / 180;
+          const dLat = ((Number(business.latitude) - Number(lat)) * Math.PI) / 180;
+          const dLon = ((Number(business.longitude) - Number(lng)) * Math.PI) / 180;
           const a =
             Math.sin(dLat / 2) * Math.sin(dLat / 2) +
             Math.cos((Number(lat) * Math.PI) / 180) *
-              Math.cos((business.latitude * Math.PI) / 180) *
+              Math.cos((Number(business.latitude) * Math.PI) / 180) *
               Math.sin(dLon / 2) *
               Math.sin(dLon / 2);
           const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
