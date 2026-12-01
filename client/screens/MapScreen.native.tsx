@@ -5,7 +5,6 @@ import {
   Pressable,
   ActivityIndicator,
   Dimensions,
-  Alert,
   Platform,
   Image,
   Linking,
@@ -20,64 +19,97 @@ import Svg, { Circle } from "react-native-svg";
 
 import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
+import { useAuth } from "@/contexts/AuthContext";
 import { Spacing, BorderRadius, AstroBarColors } from "@/constants/theme";
 import { RootStackParamList } from "@/navigation/RootStackNavigator";
 import { apiRequest } from "@/lib/query-client";
 
 type MapScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
-const { width, height } = Dimensions.get('window');
+const { width, height } = Dimensions.get("window");
 
-// Lógica para determinar el ícono del pin con soporte para promociones flash
-const getPinStateImage = (bar: any) => {
-  if (bar.hasFlashPromo && bar.isOpen) {
-    return require('@/assets/Images/pin-hot.png'); // 📌 Pin rojo para promos flash activas
+const isBarOpenNow = (bar: any): boolean => {
+  if (typeof bar?.isOpen === "boolean") return bar.isOpen;
+  if (typeof bar?.isActive === "boolean") return bar.isActive;
+  return false;
+};
+
+const getPinStateImage = (bar: any, isOpen: boolean, showFlashBolt: boolean) => {
+  if (showFlashBolt && bar.hasFlashPromo && isOpen) {
+    return require("@/assets/Images/pin-hot.png");
   }
-  if (bar.isOpen) {
-    return require('@/assets/Images/pin-open.png');
+  if (isOpen) {
+    return require("@/assets/Images/pin-open.png");
   }
-  return require('@/assets/Images/pin-closed.png');
+  return require("@/assets/Images/pin-open.png");
 };
 
 // ==========================================
-// COMPONENTE MARCADOR DE BARES (PNG ESTÁTICO)
+// COMPONENTE MARCADOR DE BARES
 // ==========================================
-const TrackedMarker = memo(({ bar, design, onPress }: { bar: any, design: any, onPress: () => void }) => {
-  const [tracksViewChanges, setTracksViewChanges] = useState(true);
+const TrackedMarker = memo(
+  ({
+    bar,
+    showFlashBolt,
+    onPress,
+  }: {
+    bar: any;
+    showFlashBolt: boolean;
+    onPress: () => void;
+  }) => {
+    const isOpen = isBarOpenNow(bar);
+    const hasActiveFlash = Boolean(showFlashBolt && bar.hasFlashPromo && isOpen);
+    const [tracksViewChanges, setTracksViewChanges] = useState(true);
 
-  // 🚀 LÓGICA DE JERARQUÍA (z-index)
-  // Flash: 100 (Siempre arriba) | Abierto: 10 | Cerrado: 1
-  let markerZIndex = 1;
-  if (bar.isOpen) markerZIndex = 10;
-  if (bar.hasFlashPromo && bar.isOpen) markerZIndex = 100;
+    useEffect(() => {
+      setTracksViewChanges(true);
+      const timer = setTimeout(() => {
+        if (Platform.OS === "android") {
+          setTracksViewChanges(false);
+        }
+      }, 300);
+      return () => clearTimeout(timer);
+    }, [isOpen, hasActiveFlash]);
 
-  return (
-    <Marker
-      coordinate={{
-        latitude: parseFloat(bar.latitude),
-        longitude: parseFloat(bar.longitude),
-      }}
-      onPress={onPress}
-      anchor={{ x: 0.5, y: 0.5 }}
-      tracksViewChanges={Platform.OS === 'ios' ? false : tracksViewChanges}
-      zIndex={markerZIndex} // 👈 Prioridad visual asignada
-    >
-      {/* Contenedor extra para evitar que Android recorte la imagen */}
-      <View style={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center' }}>
-        <Image
-          source={getPinStateImage(bar)} 
-          style={{ width: 32, height: 32 }} // Íconos compactos y definidos
-          resizeMode="contain"
-          onLoad={() => {
-            if (Platform.OS === 'android') {
-              setTimeout(() => setTracksViewChanges(false), 200);
-            }
-          }}
-        />
-      </View>
-    </Marker>
-  );
-});
+    let markerZIndex = 1;
+    if (isOpen) markerZIndex = 10;
+    if (hasActiveFlash) markerZIndex = 100;
+
+    return (
+      <Marker
+        coordinate={{
+          latitude: parseFloat(bar.latitude),
+          longitude: parseFloat(bar.longitude),
+        }}
+        onPress={onPress}
+        anchor={{ x: 0.5, y: 0.5 }}
+        tracksViewChanges={Platform.OS === "ios" ? false : tracksViewChanges}
+        zIndex={markerZIndex}
+      >
+        <View style={styles.markerWrapper}>
+          <Image
+            source={getPinStateImage(bar, isOpen, showFlashBolt)}
+            style={[
+              { width: 32, height: 32 },
+              !isOpen && { tintColor: "#788396", opacity: 0.72 },
+            ]}
+            resizeMode="contain"
+            onLoad={() => {
+              if (Platform.OS === "android") {
+                setTimeout(() => setTracksViewChanges(false), 200);
+              }
+            }}
+          />
+          {hasActiveFlash && (
+            <View style={styles.flashBoltBadge}>
+              <Feather name="zap" size={12} color="#05080f" />
+            </View>
+          )}
+        </View>
+      </Marker>
+    );
+  }
+);
 
 // ==========================================
 // COMPONENTE MARCADOR DE USUARIO (SVG)
@@ -96,7 +128,7 @@ const TrackedUserMarker = memo(({ coordinate }: { coordinate: any }) => {
     <Marker
       coordinate={coordinate}
       anchor={{ x: 0.5, y: 0.5 }}
-      tracksViewChanges={Platform.OS === 'ios' ? false : tracksViewChanges}
+      tracksViewChanges={Platform.OS === "ios" ? false : tracksViewChanges}
       zIndex={999}
     >
       <Svg width="30" height="30" viewBox="0 0 30 30">
@@ -110,8 +142,13 @@ const TrackedUserMarker = memo(({ coordinate }: { coordinate: any }) => {
 
 export default function MapScreenNative() {
   const { theme } = useTheme();
+  const { user } = useAuth();
   const navigation = useNavigation<MapScreenNavigationProp>();
   const mapRef = useRef<MapView>(null);
+
+  // Solo usuarios normales ven el rayito de promo flash en el mapa
+  const isStandardCustomer = !user?.role || user.role === "customer";
+
   const [isLoading, setIsLoading] = useState(true);
   const [location, setLocation] = useState<any>(null);
   const [bars, setBars] = useState<any[]>([]);
@@ -127,8 +164,8 @@ export default function MapScreenNative() {
   const loadMapData = async () => {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setError('Permiso de ubicación denegado');
+      if (status !== "granted") {
+        setError("Permiso de ubicación denegado");
         setIsLoading(false);
         return;
       }
@@ -136,27 +173,33 @@ export default function MapScreenNative() {
       const currentLocation = await Location.getCurrentPositionAsync({});
       setLocation(currentLocation);
 
-      // Traer negocios de la base de datos
-      const response = await apiRequest('GET', `/api/public/businesses`);
+      const response = await apiRequest("GET", `/api/public/businesses`);
       const data = await response.json();
-      
+
       if (data.success || data.businesses || Array.isArray(data)) {
         const listadoBares = data.businesses || (Array.isArray(data) ? data : []);
-        const activeBars = listadoBares.filter((b: any) => b.latitude && b.longitude);
+        const activeBars = listadoBares.filter(
+          (b: any) =>
+            b.latitude !== null &&
+            b.longitude !== null &&
+            !Number.isNaN(parseFloat(b.latitude)) &&
+            !Number.isNaN(parseFloat(b.longitude))
+        );
 
-        // Enriquecer en tiempo real si el bar tiene promociones flash activas
         const barsEnriched = await Promise.all(
           activeBars.map(async (bar: any) => {
             try {
-              // Consultamos las promociones de este negocio
-              const promoRes = await apiRequest('GET', `/api/promotions?businessId=${bar.id}`);
+              const promoRes = await apiRequest("GET", `/api/promotions?businessId=${bar.id}`);
               const promoData = await promoRes.json();
 
               if (promoData.success && promoData.promotions) {
-                // Filtramos las promociones flash activas
-                const flashPromos = promoData.promotions.filter(
-                  (p: any) => p.type === 'flash' && p.isActive
-                );
+                const now = Date.now();
+                const flashPromos = promoData.promotions.filter((p: any) => {
+                  if (p.type !== "flash" || !p.isActive) return false;
+                  const startOk = !p.startTime || new Date(p.startTime).getTime() <= now;
+                  const endOk = !p.endTime || new Date(p.endTime).getTime() >= now;
+                  return startOk && endOk;
+                });
 
                 return {
                   ...bar,
@@ -177,16 +220,14 @@ export default function MapScreenNative() {
 
         setBars(barsEnriched);
       }
-
     } catch (err: any) {
-      console.error('Error loading map:', err);
-      setError(err.message || 'Error al cargar el mapa');
+      console.error("Error loading map:", err);
+      setError(err.message || "Error al cargar el mapa");
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Función para abrir Google Maps / Apple Maps nativo
   const openNativeMaps = (bar: any) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const lat = parseFloat(bar.latitude);
@@ -195,56 +236,33 @@ export default function MapScreenNative() {
 
     const url = Platform.select({
       ios: `maps:0,0?q=${label}@${lat},${lng}`,
-      android: `geo:0,0?q=${lat},${lng}(${label})`
+      android: `geo:0,0?q=${lat},${lng}(${label})`,
     });
 
     const fallbackUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
 
     if (url) {
-      Linking.canOpenURL(url).then(supported => {
-        if (supported) {
-          Linking.openURL(url);
-        } else {
+      Linking.canOpenURL(url)
+        .then((supported) => {
+          if (supported) {
+            Linking.openURL(url);
+          } else {
+            Linking.openURL(fallbackUrl);
+          }
+        })
+        .catch(() => {
           Linking.openURL(fallbackUrl);
-        }
-      }).catch(() => {
-        Linking.openURL(fallbackUrl);
-      });
+        });
     } else {
       Linking.openURL(fallbackUrl);
     }
   };
 
-  const getMarkerDesign = (bar: any) => {
-    const type = (bar.type || '').toLowerCase();
-    const isClosed = !bar.isOpen;
-    
-    let config = { color: "#64748b", iconName: "map-pin" }; 
-
-    if (type.includes('nightclub') || type.includes('discoteca')) {
-      config = { color: isClosed ? "#6b21a8" : "#9C27B0", iconName: "music" };
-    } else if (type.includes('pub')) {
-      config = { color: isClosed ? "#c2410c" : "#FF5722", iconName: "speaker" };
-    } else if (type.includes('bar') || type.includes('restaurant_bar')) {
-      config = { color: isClosed ? "#0284c7" : "#00f2fe", iconName: "coffee" };
-    } else if (type.includes('lounge')) {
-      config = { color: isClosed ? "#312e81" : "#3F51B5", iconName: "moon" };
-    } else if (type.includes('restaurant')) {
-      config = { color: isClosed ? "#b45309" : "#FF9800", iconName: "pie-chart" };
-    }
-
-    if (bar.hasFlashPromo && bar.isOpen) {
-      config.color = "#FFD700";
-      config.iconName = "zap";
-    }
-
-    return config;
-  };
-
   const getStatusDotColor = (bar: any) => {
-    if (bar.hasFlashPromo && bar.isOpen) return '#FFD700'; 
-    if (bar.isOpen) return '#4CAF50'; 
-    return '#EF4444'; 
+    const isOpen = isBarOpenNow(bar);
+    if (isStandardCustomer && bar.hasFlashPromo && isOpen) return "#FFD700";
+    if (isOpen) return "#4CAF50";
+    return "#788396";
   };
 
   const handleMarkerPress = (bar: any) => {
@@ -283,45 +301,85 @@ export default function MapScreenNative() {
           latitudeDelta: 0.05,
           longitudeDelta: 0.05,
         }}
-        showsUserLocation={false} 
-        showsMyLocationButton={false} 
+        showsUserLocation={false}
+        showsMyLocationButton={false}
         userInterfaceStyle="dark"
         customMapStyle={[
-          { "elementType": "geometry", "stylers": [{ "color": "#242f3e" }] },
-          { "elementType": "labels.text.fill", "stylers": [{ "color": "#746855" }] },
-          { "elementType": "labels.text.stroke", "stylers": [{ "color": "#242f3e" }] },
-          { "featureType": "administrative.locality", "elementType": "labels.text.fill", "stylers": [{ "color": "#d59563" }] },
-          { "featureType": "poi", "elementType": "labels.text.fill", "stylers": [{ "color": "#d59563" }] },
-          { "featureType": "poi.park", "elementType": "geometry", "stylers": [{ "color": "#263c3f" }] },
-          { "featureType": "poi.park", "elementType": "labels.text.fill", "stylers": [{ "color": "#6b9a76" }] },
-          { "featureType": "road", "elementType": "geometry", "stylers": [{ "color": "#38414e" }] },
-          { "featureType": "road", "elementType": "geometry.stroke", "stylers": [{ "color": "#212a37" }] },
-          { "featureType": "road", "elementType": "labels.text.fill", "stylers": [{ "color": "#9ca5b3" }] },
-          { "featureType": "road.highway", "elementType": "geometry", "stylers": [{ "color": "#746855" }] },
-          { "featureType": "road.highway", "elementType": "geometry.stroke", "stylers": [{ "color": "#1f2835" }] },
-          { "featureType": "road.highway", "elementType": "labels.text.fill", "stylers": [{ "color": "#f3d19c" }] },
-          { "featureType": "transit", "elementType": "geometry", "stylers": [{ "color": "#2f3948" }] },
-          { "featureType": "transit.station", "elementType": "labels.text.fill", "stylers": [{ "color": "#d59563" }] },
-          { "featureType": "water", "elementType": "geometry", "stylers": [{ "color": "#17263c" }] },
-          { "featureType": "water", "elementType": "labels.text.fill", "stylers": [{ "color": "#515c6d" }] },
-          { "featureType": "water", "elementType": "labels.text.stroke", "stylers": [{ "color": "#17263c" }] }
+          { elementType: "geometry", stylers: [{ color: "#242f3e" }] },
+          { elementType: "labels.text.fill", stylers: [{ color: "#746855" }] },
+          { elementType: "labels.text.stroke", stylers: [{ color: "#242f3e" }] },
+          {
+            featureType: "administrative.locality",
+            elementType: "labels.text.fill",
+            stylers: [{ color: "#d59563" }],
+          },
+          { featureType: "poi", elementType: "labels.text.fill", stylers: [{ color: "#d59563" }] },
+          { featureType: "poi.park", elementType: "geometry", stylers: [{ color: "#263c3f" }] },
+          {
+            featureType: "poi.park",
+            elementType: "labels.text.fill",
+            stylers: [{ color: "#6b9a76" }],
+          },
+          { featureType: "road", elementType: "geometry", stylers: [{ color: "#38414e" }] },
+          {
+            featureType: "road",
+            elementType: "geometry.stroke",
+            stylers: [{ color: "#212a37" }],
+          },
+          {
+            featureType: "road",
+            elementType: "labels.text.fill",
+            stylers: [{ color: "#9ca5b3" }],
+          },
+          {
+            featureType: "road.highway",
+            elementType: "geometry",
+            stylers: [{ color: "#746855" }],
+          },
+          {
+            featureType: "road.highway",
+            elementType: "geometry.stroke",
+            stylers: [{ color: "#1f2835" }],
+          },
+          {
+            featureType: "road.highway",
+            elementType: "labels.text.fill",
+            stylers: [{ color: "#f3d19c" }],
+          },
+          { featureType: "transit", elementType: "geometry", stylers: [{ color: "#2f3948" }] },
+          {
+            featureType: "transit.station",
+            elementType: "labels.text.fill",
+            stylers: [{ color: "#d59563" }],
+          },
+          { featureType: "water", elementType: "geometry", stylers: [{ color: "#17263c" }] },
+          {
+            featureType: "water",
+            elementType: "labels.text.fill",
+            stylers: [{ color: "#515c6d" }],
+          },
+          {
+            featureType: "water",
+            elementType: "labels.text.stroke",
+            stylers: [{ color: "#17263c" }],
+          },
         ]}
       >
         {bars.map((bar) => (
-          <TrackedMarker 
-            key={bar.id} 
-            bar={bar} 
-            design={getMarkerDesign(bar)} 
-            onPress={() => handleMarkerPress(bar)} 
+          <TrackedMarker
+            key={bar.id}
+            bar={bar}
+            showFlashBolt={isStandardCustomer}
+            onPress={() => handleMarkerPress(bar)}
           />
         ))}
 
         {location && (
-          <TrackedUserMarker 
+          <TrackedUserMarker
             coordinate={{
               latitude: location.coords.latitude,
               longitude: location.coords.longitude,
-            }} 
+            }}
           />
         )}
 
@@ -335,11 +393,13 @@ export default function MapScreenNative() {
         )}
       </MapView>
 
-      {/* 🚀 BOTONES FLOTANTES REDUCIDOS */}
       <View style={styles.floatingButtonsContainer}>
         {location && (
-          <Pressable 
-            style={({ pressed }) => [styles.floatingButton, { backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 }]} 
+          <Pressable
+            style={({ pressed }) => [
+              styles.floatingButton,
+              { backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 },
+            ]}
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               mapRef.current?.animateToRegion({
@@ -360,17 +420,30 @@ export default function MapScreenNative() {
           <View style={styles.sheetHeader}>
             <View style={{ flex: 1 }}>
               <ThemedText type="h3">{selectedBar.name}</ThemedText>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-                <Feather name="map-pin" size={12} color={theme.textSecondary} style={{ marginRight: 4 }} />
+              <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
+                <Feather
+                  name="map-pin"
+                  size={12}
+                  color={theme.textSecondary}
+                  style={{ marginRight: 4 }}
+                />
                 <ThemedText type="small" style={{ color: theme.textSecondary }}>
-                  {selectedBar.address || 'Ubicación disponible'}
+                  {selectedBar.address || "Ubicación disponible"}
                 </ThemedText>
               </View>
               <View style={styles.statusRow}>
-                <View style={[styles.statusDot, { backgroundColor: getStatusDotColor(selectedBar) }]} />
-                <ThemedText type="small" style={{ color: getStatusDotColor(selectedBar), fontWeight: '600' }}>
-                  {selectedBar.hasFlashPromo ? `⚡ ${selectedBar.flashPromoCount} Flash Activo` :
-                   selectedBar.isOpen ? 'Abierto' : 'Cerrado'}
+                <View
+                  style={[styles.statusDot, { backgroundColor: getStatusDotColor(selectedBar) }]}
+                />
+                <ThemedText
+                  type="small"
+                  style={{ color: getStatusDotColor(selectedBar), fontWeight: "600" }}
+                >
+                  {isStandardCustomer && selectedBar.hasFlashPromo && isBarOpenNow(selectedBar)
+                    ? `⚡ ${selectedBar.flashPromoCount} Flash Activo`
+                    : isBarOpenNow(selectedBar)
+                    ? "Abierto"
+                    : "Cerrado"}
                 </ThemedText>
               </View>
             </View>
@@ -385,16 +458,24 @@ export default function MapScreenNative() {
               onPress={() => openNativeMaps(selectedBar)}
             >
               <Feather name="navigation" size={18} color="#FFF" />
-              <ThemedText type="small" style={{ color: '#FFF', marginLeft: 8, fontWeight: '600' }}>
+              <ThemedText
+                type="small"
+                style={{ color: "#FFF", marginLeft: 8, fontWeight: "600" }}
+              >
                 Cómo llegar
               </ThemedText>
             </Pressable>
             <Pressable
-              style={[styles.actionButton, { backgroundColor: theme.background, borderWidth: 1, borderColor: theme.border }]}
-              onPress={() => navigation.navigate('BusinessDetail', { businessId: selectedBar.id })}
+              style={[
+                styles.actionButton,
+                { backgroundColor: theme.background, borderWidth: 1, borderColor: theme.border },
+              ]}
+              onPress={() =>
+                navigation.navigate("BusinessDetail", { businessId: selectedBar.id })
+              }
             >
               <Feather name="info" size={18} color={theme.text} />
-              <ThemedText type="small" style={{ marginLeft: 8, fontWeight: '600' }}>
+              <ThemedText type="small" style={{ marginLeft: 8, fontWeight: "600" }}>
                 Ver detalles
               </ThemedText>
             </Pressable>
@@ -406,57 +487,76 @@ export default function MapScreenNative() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  container: { flex: 1, justifyContent: "center", alignItems: "center" },
   fullContainer: { flex: 1 },
   map: { width, height },
   loadingText: { marginTop: Spacing.md },
   errorTitle: { marginTop: Spacing.md, marginBottom: Spacing.xs },
-  errorText: { textAlign: 'center', paddingHorizontal: Spacing.xl },
+  errorText: { textAlign: "center", paddingHorizontal: Spacing.xl },
+  markerWrapper: {
+    width: 42,
+    height: 42,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  flashBoltBadge: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: "#FFD700",
+    borderWidth: 1.5,
+    borderColor: "#05080f",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   floatingButtonsContainer: {
-    position: 'absolute',
+    position: "absolute",
     right: Spacing.md,
-    top: '15%',
+    top: "15%",
     gap: Spacing.sm,
-    alignItems: 'center',
+    alignItems: "center",
   },
   floatingButton: {
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: '#00f2fe',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#000',
+    backgroundColor: "#00f2fe",
+    justifyContent: "center",
+    alignItems: "center",
+    shadowColor: "#000",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.3,
     shadowRadius: 4,
     elevation: 6,
   },
   bottomSheet: {
-    position: 'absolute',
-    bottom: 90, 
-    left: Spacing.md, 
+    position: "absolute",
+    bottom: 90,
+    left: Spacing.md,
     right: Spacing.md,
-    borderRadius: BorderRadius.xl, 
+    borderRadius: BorderRadius.xl,
     padding: Spacing.xl,
-    shadowColor: '#000',
+    shadowColor: "#000",
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 10,
     elevation: 10,
   },
-  sheetHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: Spacing.md },
+  sheetHeader: { flexDirection: "row", alignItems: "flex-start", marginBottom: Spacing.md },
   closeButton: { padding: Spacing.xs },
-  statusRow: { flexDirection: 'row', alignItems: 'center', marginTop: Spacing.sm, gap: Spacing.xs },
+  statusRow: { flexDirection: "row", alignItems: "center", marginTop: Spacing.sm, gap: Spacing.xs },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
-  routeInfo: { flexDirection: 'row', gap: Spacing.lg, marginBottom: Spacing.md, paddingVertical: Spacing.sm },
-  routeItem: { flexDirection: 'row', alignItems: 'center' },
-  buttonRow: { flexDirection: 'row', gap: Spacing.md },
+  routeInfo: { flexDirection: "row", gap: Spacing.lg, marginBottom: Spacing.md, paddingVertical: Spacing.sm },
+  routeItem: { flexDirection: "row", alignItems: "center" },
+  buttonRow: { flexDirection: "row", gap: Spacing.md },
   actionButton: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     paddingVertical: Spacing.md,
     borderRadius: BorderRadius.lg,
   },

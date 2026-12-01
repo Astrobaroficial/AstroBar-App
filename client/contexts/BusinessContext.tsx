@@ -11,6 +11,7 @@ export interface Business {
   image?: string;
   address?: string;
   phone?: string;
+  isActive?: boolean;
   isOpen?: boolean;
   isPaused?: boolean;
   categories?: string;
@@ -42,6 +43,22 @@ interface BusinessContextType {
 const BusinessContext = createContext<BusinessContextType | undefined>(undefined);
 
 const SELECTED_BUSINESS_KEY = "@AstroBar_selected_business";
+
+function pickPreferredBusiness(list: Business[], savedId: string | null): Business | null {
+  if (!list || list.length === 0) return null;
+
+  const activeBars = list.filter((b) => b.isActive !== false);
+  const pool = activeBars.length > 0 ? activeBars : list;
+  const realBars = pool.filter((b) => (b.name || "").trim().toLowerCase() !== "mi bar");
+  const candidates = realBars.length > 0 ? realBars : pool;
+
+  if (savedId) {
+    const matched = candidates.find((b) => String(b.id) === String(savedId));
+    if (matched) return matched;
+  }
+
+  return candidates[0] || null;
+}
 
 export function BusinessProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
@@ -79,14 +96,14 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
       const data = await response.json();
 
       if (data.success && Array.isArray(data.businesses) && data.businesses.length > 0) {
-        setBusinesses(data.businesses);
+        const activeList = data.businesses.filter((b: Business) => b.isActive !== false);
+        const visibleList = activeList.length > 0 ? activeList : data.businesses;
+        setBusinesses(visibleList);
 
         const savedId = await AsyncStorage.getItem(SELECTED_BUSINESS_KEY);
-        const match = savedId
-          ? data.businesses.find((b: Business) => String(b.id) === String(savedId))
-          : null;
+        const chosen = pickPreferredBusiness(visibleList, savedId);
 
-        await applySelectedBusiness(match || data.businesses[0]);
+        await applySelectedBusiness(chosen);
       } else {
         setBusinesses([]);
         await applySelectedBusiness(null);
@@ -148,9 +165,10 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
       throw new Error(result.error || "Error al eliminar negocio");
     }
 
+    const remaining = businesses.filter((b) => b.id !== id);
     if (selectedBusiness?.id === id) {
-      const remaining = businesses.filter((b) => b.id !== id);
-      await applySelectedBusiness(remaining.length > 0 ? remaining[0] : null);
+      const savedId = await AsyncStorage.getItem(SELECTED_BUSINESS_KEY);
+      await applySelectedBusiness(pickPreferredBusiness(remaining, savedId));
     }
 
     await loadBusinesses();
