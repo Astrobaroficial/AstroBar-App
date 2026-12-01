@@ -11,24 +11,21 @@ router.get("/", async (req, res) => {
   try {
     const { promotions, businesses } = await import("@shared/schema-mysql");
     const { db } = await import("../db");
-    // Añadimos 'gt' para la comparación segura del stock
     const { eq, and, gte, lte, gt, desc } = await import("drizzle-orm");
 
     const businessId = req.query.businessId as string | undefined;
     const type = req.query.type as string | undefined;
-    const includeInactive = req.query.includeInactive === 'true';
+    const includeInactive = req.query.includeInactive === "true";
 
     const now = new Date();
-    
-    let conditions = [];
 
-    // Si no se pide incluir inactivas, filtrar solo activas
+    const conditions = [];
+
     if (!includeInactive) {
       conditions.push(
         eq(promotions.isActive, true),
         lte(promotions.startTime, now),
         gte(promotions.endTime, now),
-        // FIX: Comparamos el stock usando gt() en lugar de sql crudo para evitar errores
         gt(promotions.stock, promotions.stockConsumed)
       );
     }
@@ -41,13 +38,17 @@ router.get("/", async (req, res) => {
       conditions.push(eq(promotions.type, type));
     }
 
-    const query = conditions.length > 0
-      ? db.select().from(promotions).where(and(...conditions)).orderBy(desc(promotions.createdAt))
-      : db.select().from(promotions).orderBy(desc(promotions.createdAt));
+    const query =
+      conditions.length > 0
+        ? db
+            .select()
+            .from(promotions)
+            .where(and(...conditions))
+            .orderBy(desc(promotions.createdAt))
+        : db.select().from(promotions).orderBy(desc(promotions.createdAt));
 
     const allPromotions = await query;
 
-    // Enrich with business data
     const enriched = await Promise.all(
       allPromotions.map(async (promo) => {
         const [business] = await db
@@ -59,8 +60,7 @@ router.get("/", async (req, res) => {
         return {
           ...promo,
           business: business || null,
-          businessName: business?.name || 'Bar',
-          // FIX: Blindamos la resta por si alguna vez los valores son nulos
+          businessName: business?.name || "Bar",
           stockRemaining: (promo.stock || 0) - (promo.stockConsumed || 0),
         };
       })
@@ -115,14 +115,15 @@ router.get("/:id", async (req, res) => {
 // Accept promotion (create transaction)
 router.post("/:id/accept", authenticateToken, async (req, res) => {
   try {
-    const { promotions, promotionTransactions, userPoints, businesses, users } = await import("@shared/schema-mysql");
+    const { promotions, promotionTransactions, businesses, users } = await import(
+      "@shared/schema-mysql"
+    );
     const { db } = await import("../db");
     const { eq, and, sql } = await import("drizzle-orm");
 
     const promotionId = req.params.id;
     const userId = req.user!.id;
 
-    // Check if promotion exists and is active
     const [promotion] = await db
       .select()
       .from(promotions)
@@ -142,7 +143,6 @@ router.post("/:id/accept", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Promoción agotada" });
     }
 
-    // Check if user already has a pending transaction for THIS promotion
     const [existingTransaction] = await db
       .select()
       .from(promotionTransactions)
@@ -159,19 +159,18 @@ router.post("/:id/accept", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Ya aceptaste esta promoción" });
     }
 
-    // Calculate amounts using progressive commission system
     const { ProgressiveCommissionService } = await import("../progressiveCommissionService");
-    const split = await ProgressiveCommissionService.calculateProgressiveSplit(promotion.businessId, promotion.promoPrice);
-    
-    const promoPrice = promotion.promoPrice; // Bar receives this (en centavos)
-    const platformCommission = split.platform; // Progressive commission
-    const totalAmount = split.total; // User pays this (en centavos)
+    const split = await ProgressiveCommissionService.calculateProgressiveSplit(
+      promotion.businessId,
+      promotion.promoPrice
+    );
 
-    // Generate unique QR code
+    const promoPrice = promotion.promoPrice;
+    const platformCommission = split.platform;
+    const totalAmount = split.total;
+
     const qrCode = `ASTRO-${uuidv4().substring(0, 8).toUpperCase()}`;
-
-    // Create transaction
-    const canCancelUntil = new Date(now.getTime() + 60 * 1000); // 60 seconds
+    const canCancelUntil = new Date(now.getTime() + 60 * 1000);
 
     const transactionId = uuidv4();
     await db.insert(promotionTransactions).values({
@@ -187,29 +186,35 @@ router.post("/:id/accept", authenticateToken, async (req, res) => {
       canCancelUntil,
     });
 
-    // Update stock
     await db
       .update(promotions)
       .set({ stockConsumed: sql`${promotions.stockConsumed} + 1` })
       .where(eq(promotions.id, promotionId));
 
-    // Notify business owner
     try {
-      const [business] = await db.select().from(businesses).where(eq(businesses.id, promotion.businessId)).limit(1);
+      const [business] = await db
+        .select()
+        .from(businesses)
+        .where(eq(businesses.id, promotion.businessId))
+        .limit(1);
       if (business?.ownerId) {
-        const [owner] = await db.select().from(users).where(eq(users.id, business.ownerId)).limit(1);
+        const [owner] = await db
+          .select()
+          .from(users)
+          .where(eq(users.id, business.ownerId))
+          .limit(1);
         if (owner?.pushToken) {
           const { sendPushNotification } = await import("../services/pushNotifications");
           await sendPushNotification(
             owner.pushToken,
             "¡Nueva promoción aceptada!",
             `${promotion.title}\n$${promoPrice.toFixed(2)}`,
-            { type: 'promotion_accepted', promotionId, transactionId }
+            { type: "promotion_accepted", promotionId, transactionId }
           );
         }
       }
     } catch (error) {
-      console.error('Error sending notification to business:', error);
+      console.error("Error sending notification to business:", error);
     }
 
     res.json({
@@ -261,14 +266,11 @@ router.post("/transactions/:id/cancel", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Tiempo de cancelación expirado" });
     }
 
-    // Cancel transaction
     await db
       .update(promotionTransactions)
       .set({ status: "cancelled" })
       .where(eq(promotionTransactions.id, transactionId));
 
-    // Restore stock
-    // FIX: Corregido el operador de resta en el sql crudo
     await db
       .update(promotions)
       .set({ stockConsumed: sql`${promotions.stockConsumed} - 1` })
@@ -284,7 +286,9 @@ router.post("/transactions/:id/cancel", authenticateToken, async (req, res) => {
 // Get user's transactions
 router.get("/transactions/my", authenticateToken, async (req, res) => {
   try {
-    const { promotionTransactions, promotions, businesses } = await import("@shared/schema-mysql");
+    const { promotionTransactions, promotions, businesses } = await import(
+      "@shared/schema-mysql"
+    );
     const { db } = await import("../db");
     const { eq, desc } = await import("drizzle-orm");
 
@@ -296,7 +300,6 @@ router.get("/transactions/my", authenticateToken, async (req, res) => {
       .where(eq(promotionTransactions.userId, userId))
       .orderBy(desc(promotionTransactions.createdAt));
 
-    // Enrich with promotion and business data
     const enriched = await Promise.all(
       transactions.map(async (transaction) => {
         const [promotion] = await db
@@ -329,7 +332,9 @@ router.get("/transactions/my", authenticateToken, async (req, res) => {
 // Get transaction by ID
 router.get("/transactions/:id", authenticateToken, async (req, res) => {
   try {
-    const { promotionTransactions, promotions, businesses } = await import("@shared/schema-mysql");
+    const { promotionTransactions, promotions, businesses } = await import(
+      "@shared/schema-mysql"
+    );
     const { db } = await import("../db");
     const { eq, and } = await import("drizzle-orm");
 
@@ -399,7 +404,6 @@ router.post("/", authenticateToken, requireRole("business_owner"), async (req, r
       image,
     } = req.body;
 
-    // Get business automatically if not provided
     let targetBusinessId = businessId;
     if (!targetBusinessId) {
       const [business] = await db
@@ -407,14 +411,13 @@ router.post("/", authenticateToken, requireRole("business_owner"), async (req, r
         .from(businesses)
         .where(eq(businesses.ownerId, req.user!.id))
         .limit(1);
-      
+
       if (!business) {
         return res.status(404).json({ error: "No tienes un bar registrado" });
       }
       targetBusinessId = business.id;
     }
 
-    // Verify business ownership
     const [business] = await db
       .select()
       .from(businesses)
@@ -430,7 +433,6 @@ router.post("/", authenticateToken, requireRole("business_owner"), async (req, r
       return res.status(403).json({ error: "No tienes acceso a este bar" });
     }
 
-    // Check promotion limits
     const now = new Date();
     const activePromotions = await db
       .select()
@@ -444,15 +446,18 @@ router.post("/", authenticateToken, requireRole("business_owner"), async (req, r
         )
       );
 
-    const activeFlash = activePromotions.filter(p => p.type === 'flash').length;
-    const activeCommon = activePromotions.filter(p => p.type === 'common').length;
+    const activeFlash = activePromotions.filter((p) => p.type === "flash").length;
+    const activeCommon = activePromotions.filter((p) => p.type === "common").length;
 
-    // Validate limits
-    if (type === 'flash' && activeFlash >= 3) {
-      return res.status(400).json({ error: "Máximo 3 promociones flash activas simultáneamente" });
+    if (type === "flash" && activeFlash >= 3) {
+      return res
+        .status(400)
+        .json({ error: "Máximo 3 promociones flash activas simultáneamente" });
     }
-    if (type === 'common' && activeCommon >= 10) {
-      return res.status(400).json({ error: "Máximo 10 promociones comunes activas simultáneamente" });
+    if (type === "common" && activeCommon >= 10) {
+      return res
+        .status(400)
+        .json({ error: "Máximo 10 promociones comunes activas simultáneamente" });
     }
 
     const discountPercentage = Math.round(((originalPrice - promoPrice) / originalPrice) * 100);
@@ -475,14 +480,12 @@ router.post("/", authenticateToken, requireRole("business_owner"), async (req, r
       image,
     });
 
-    // Enviar notificaciones push para promociones flash
-    if (type === 'flash') {
+    if (type === "flash") {
       try {
         const { ProximityNotificationService } = await import("../proximityNotificationService");
         await ProximityNotificationService.sendFlashPromoNotifications(promotionId);
       } catch (error) {
-        console.error('Error sending flash promotion notifications:', error);
-        // No fallar la creación de la promoción por errores de notificación
+        console.error("Error sending flash promotion notifications:", error);
       }
     }
 
@@ -504,7 +507,6 @@ router.patch("/:id", authenticateToken, async (req, res) => {
     const { isActive } = req.body;
     const userRole = req.user!.role;
 
-    // Verify ownership
     const [promotion] = await db
       .select()
       .from(promotions)
@@ -515,8 +517,7 @@ router.patch("/:id", authenticateToken, async (req, res) => {
       return res.status(404).json({ error: "Promoción no encontrada" });
     }
 
-    // Admin can modify any promotion
-    if (userRole === 'admin' || userRole === 'super_admin') {
+    if (userRole === "admin" || userRole === "super_admin") {
       await db
         .update(promotions)
         .set({ isActive })
@@ -524,7 +525,6 @@ router.patch("/:id", authenticateToken, async (req, res) => {
       return res.json({ success: true });
     }
 
-    // Business owner can only modify their own
     const [business] = await db
       .select()
       .from(businesses)
@@ -560,9 +560,9 @@ router.put("/:id", authenticateToken, requireRole("business_owner"), async (req,
     const { eq, and } = await import("drizzle-orm");
 
     const promotionId = req.params.id;
-    const { title, description, originalPrice, promoPrice, stock, startTime, endTime, image } = req.body;
+    const { title, description, originalPrice, promoPrice, stock, startTime, endTime, image } =
+      req.body;
 
-    // Verify ownership
     const [promotion] = await db
       .select()
       .from(promotions)
@@ -612,7 +612,7 @@ router.put("/:id", authenticateToken, requireRole("business_owner"), async (req,
   }
 });
 
-// Delete promotion (business owner can delete expired, admin can delete any)
+// Delete promotion
 router.delete("/:id", authenticateToken, async (req, res) => {
   try {
     const { promotions, businesses } = await import("@shared/schema-mysql");
@@ -623,12 +623,6 @@ router.delete("/:id", authenticateToken, async (req, res) => {
     const userRole = req.user!.role;
     const userId = req.user!.id;
 
-    console.log('🗑️ DELETE PROMOTION REQUEST:', {
-      promotionId,
-      userId,
-      userRole
-    });
-
     const [promotion] = await db
       .select()
       .from(promotions)
@@ -636,30 +630,15 @@ router.delete("/:id", authenticateToken, async (req, res) => {
       .limit(1);
 
     if (!promotion) {
-      console.error('❌ Promotion not found:', promotionId);
       return res.status(404).json({ error: "Promoción no encontrada" });
     }
 
-    console.log('📋 Promotion found:', {
-      id: promotion.id,
-      title: promotion.title,
-      type: promotion.type,
-      businessId: promotion.businessId,
-      isActive: promotion.isActive
-    });
-
-    // Admin can delete any promotion
-    if (userRole === 'admin' || userRole === 'super_admin') {
-      console.log('✅ Admin deleting promotion');
-      await db
-        .delete(promotions)
-        .where(eq(promotions.id, promotionId));
+    if (userRole === "admin" || userRole === "super_admin") {
+      await db.delete(promotions).where(eq(promotions.id, promotionId));
       return res.json({ success: true, message: "Promoción eliminada" });
     }
 
-    // Business owner can only delete their own promotions
-    if (userRole === 'business_owner') {
-      console.log('🏢 Business owner attempting to delete');
+    if (userRole === "business_owner") {
       const [business] = await db
         .select()
         .from(businesses)
@@ -672,25 +651,16 @@ router.delete("/:id", authenticateToken, async (req, res) => {
         .limit(1);
 
       if (!business) {
-        console.error('❌ Business not found or not owned by user:', {
-          businessId: promotion.businessId,
-          userId
-        });
         return res.status(403).json({ error: "No tienes acceso a esta promoción" });
       }
 
-      console.log('✅ Business owner verified, deleting promotion');
-      // Business owner can delete any of their promotions (active or expired)
-      await db
-        .delete(promotions)
-        .where(eq(promotions.id, promotionId));
+      await db.delete(promotions).where(eq(promotions.id, promotionId));
       return res.json({ success: true, message: "Promoción eliminada" });
     }
 
-    console.error('❌ User does not have permission:', { userRole });
     return res.status(403).json({ error: "No tienes permiso para eliminar promociones" });
   } catch (error: any) {
-    console.error("❌ Error deleting promotion:", error);
+    console.error("Error deleting promotion:", error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -698,7 +668,8 @@ router.delete("/:id", authenticateToken, async (req, res) => {
 // Pay for promotion with saved card
 router.post("/:id/pay", authenticateToken, async (req, res) => {
   try {
-    const { promotions, paymentCards, promotionTransactions, userPoints, businesses, users } = await import("@shared/schema-mysql");
+    const { promotions, paymentCards, promotionTransactions, userPoints, businesses, users } =
+      await import("@shared/schema-mysql");
     const { db } = await import("../db");
     const { eq, and, sql } = await import("drizzle-orm");
     const MercadoPagoService = await import("../services/mercadoPagoService");
@@ -707,7 +678,6 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
     const userId = req.user!.id;
     const { cardId } = req.body;
 
-    // Get promotion
     const [promotion] = await db
       .select()
       .from(promotions)
@@ -727,7 +697,6 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Promoción agotada" });
     }
 
-    // Get saved card
     const [card] = await db
       .select()
       .from(paymentCards)
@@ -744,55 +713,50 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
       return res.status(404).json({ error: "Tarjeta no encontrada o no tokenizada" });
     }
 
-    // Calculate amounts
     const { ProgressiveCommissionService } = await import("../progressiveCommissionService");
-    const split = await ProgressiveCommissionService.calculateProgressiveSplit(promotion.businessId, promotion.promoPrice);
-    
+    const split = await ProgressiveCommissionService.calculateProgressiveSplit(
+      promotion.businessId,
+      promotion.promoPrice
+    );
+
     const promoPrice = promotion.promoPrice;
     const platformCommission = split.platform;
     const totalAmount = split.total;
 
-    // Create payment with Mercado Pago
     const mpAccessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN;
     if (!mpAccessToken) {
       return res.status(500).json({ error: "Mercado Pago no está configurado" });
     }
 
     const mpService = new MercadoPagoService.default(mpAccessToken);
-    
-    // Get user email for payment
+
     const [user] = await db
       .select({ email: users.email, name: users.name })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
 
-    console.log('💳 Procesando pago con Mercado Pago...');
     const paymentResult = await mpService.createPayment({
       token: card.mpTokenId,
-      amount: totalAmount / 100, // Convertir de centavos a pesos
+      amount: totalAmount / 100,
       description: `${promotion.title} - AstroBar`,
       payer: {
-        email: user?.email || 'customer@astrobar.com',
-        firstName: user?.name?.split(' ')[0] || 'Customer',
-        lastName: user?.name?.split(' ')[1] || '',
+        email: user?.email || "customer@astrobar.com",
+        firstName: user?.name?.split(" ")[0] || "Customer",
+        lastName: user?.name?.split(" ")[1] || "",
       },
     });
 
-    if (!paymentResult.success || paymentResult.status !== 'approved') {
-      console.error('❌ Pago rechazado:', paymentResult.statusDetail);
-      return res.status(400).json({ 
+    if (!paymentResult.success || paymentResult.status !== "approved") {
+      return res.status(400).json({
         error: "Pago rechazado",
-        detail: paymentResult.statusDetail 
+        detail: paymentResult.statusDetail,
       });
     }
 
-    // Generate unique QR code
     const qrCode = `ASTRO-${uuidv4().substring(0, 8).toUpperCase()}`;
-
-    // Create transaction
     const transactionId = uuidv4();
-    const canCancelUntil = new Date(now.getTime() + 60 * 1000); // 60 seconds
+    const canCancelUntil = new Date(now.getTime() + 60 * 1000);
 
     await db.insert(promotionTransactions).values({
       id: transactionId,
@@ -808,13 +772,11 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
       canCancelUntil,
     });
 
-    // Update stock
     await db
       .update(promotions)
       .set({ stockConsumed: sql`${promotions.stockConsumed} + 1` })
       .where(eq(promotions.id, promotionId));
 
-    // Award points to user
     const [existingPoints] = await db
       .select()
       .from(userPoints)
@@ -846,26 +808,31 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
       });
     }
 
-    // Notify business owner
     try {
-      const [business] = await db.select().from(businesses).where(eq(businesses.id, promotion.businessId)).limit(1);
+      const [business] = await db
+        .select()
+        .from(businesses)
+        .where(eq(businesses.id, promotion.businessId))
+        .limit(1);
       if (business?.ownerId) {
-        const [owner] = await db.select().from(users).where(eq(users.id, business.ownerId)).limit(1);
+        const [owner] = await db
+          .select()
+          .from(users)
+          .where(eq(users.id, business.ownerId))
+          .limit(1);
         if (owner?.pushToken) {
           const { sendPushNotification } = await import("../services/pushNotifications");
           await sendPushNotification(
             owner.pushToken,
             "¡Pago recibido!",
             `${promotion.title}\n$${(promoPrice / 100).toFixed(2)}`,
-            { type: 'payment_received', promotionId, transactionId, qrCode }
+            { type: "payment_received", promotionId, transactionId, qrCode }
           );
         }
       }
     } catch (error) {
-      console.error('Error sending notification to business:', error);
+      console.error("Error sending notification to business:", error);
     }
-
-    console.log(`✅ Pago procesado exitosamente. Transacción: ${transactionId}`);
 
     res.json({
       success: true,
@@ -886,36 +853,64 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
 // Redeem promotion with QR code (business owner scans)
 router.post("/redeem", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
-    const { promotionTransactions, userPoints } = await import("@shared/schema-mysql");
+    const { promotionTransactions, userPoints, businesses } = await import("@shared/schema-mysql");
     const { db } = await import("../db");
-    const { eq, sql } = await import("drizzle-orm");
+    const { eq, and } = await import("drizzle-orm");
 
-    const { qrCode } = req.body;
+    const cleanCode = String(req.body?.qrCode || "").trim();
+    const requestedBusinessId =
+      typeof req.body?.businessId === "string" ? req.body.businessId.trim() : "";
+
+    if (!cleanCode) {
+      return res.status(400).json({ error: "Código QR inválido" });
+    }
 
     const [transaction] = await db
       .select()
       .from(promotionTransactions)
-      .where(eq(promotionTransactions.qrCode, qrCode))
+      .where(eq(promotionTransactions.qrCode, cleanCode))
       .limit(1);
 
     if (!transaction) {
       return res.status(404).json({ error: "Código QR inválido" });
     }
 
-    if (transaction.status !== "pending") {
-      return res.status(400).json({ error: "Esta promoción ya fue canjeada o cancelada" });
+    const ownerBusinesses = await db
+      .select()
+      .from(businesses)
+      .where(eq(businesses.ownerId, req.user!.id));
+
+    const ownsBusiness = ownerBusinesses.some((b) => b.id === transaction.businessId);
+    if (!ownsBusiness) {
+      return res.status(403).json({ error: "Este código QR pertenece a otro negocio" });
     }
 
-    // Mark as redeemed
+    if (requestedBusinessId && transaction.businessId !== requestedBusinessId) {
+      return res
+        .status(400)
+        .json({ error: "Este código QR no corresponde al negocio seleccionado" });
+    }
+
+    if (transaction.status === "redeemed") {
+      return res.status(400).json({ error: "Esta promoción ya fue canjeada" });
+    }
+
+    if (transaction.status === "cancelled") {
+      return res.status(400).json({ error: "Esta promoción fue cancelada" });
+    }
+
+    if (transaction.status !== "pending" && transaction.status !== "confirmed") {
+      return res.status(400).json({ error: "Esta promoción no está disponible para canje" });
+    }
+
     await db
       .update(promotionTransactions)
       .set({
         status: "redeemed",
         redeemedAt: new Date(),
       })
-      .where(eq(promotionTransactions.id, transaction.id));
+      .where(and(eq(promotionTransactions.id, transaction.id)));
 
-    // Award points to user (10 points per redemption)
     const [existingPoints] = await db
       .select()
       .from(userPoints)
@@ -925,8 +920,7 @@ router.post("/redeem", authenticateToken, requireRole("business_owner"), async (
     if (existingPoints) {
       const newTotal = existingPoints.totalPoints + 10;
       const newRedeemed = existingPoints.promotionsRedeemed + 1;
-      
-      // Calculate level
+
       let newLevel = "copper";
       if (newTotal >= 1000) newLevel = "platinum";
       else if (newTotal >= 500) newLevel = "gold";
@@ -959,71 +953,74 @@ router.post("/redeem", authenticateToken, requireRole("business_owner"), async (
 });
 
 // Get business transactions
-router.get("/business/transactions", authenticateToken, requireRole("business_owner"), async (req, res) => {
-  try {
-    const businessId = req.query.businessId as string | undefined;
-    
-    const { promotionTransactions, promotions, businesses, users } = await import("@shared/schema-mysql");
-    const { db } = await import("../db");
-    const { eq, desc, and } = await import("drizzle-orm");
+router.get(
+  "/business/transactions",
+  authenticateToken,
+  requireRole("business_owner"),
+  async (req, res) => {
+    try {
+      const businessId = req.query.businessId as string | undefined;
 
-    // Get business
-    let business;
-    if (businessId) {
-      // Verify ownership
-      [business] = await db
-        .select()
-        .from(businesses)
-        .where(and(eq(businesses.id, businessId), eq(businesses.ownerId, req.user!.id)))
-        .limit(1);
-    } else {
-      // Get first business
-      [business] = await db
-        .select()
-        .from(businesses)
-        .where(eq(businesses.ownerId, req.user!.id))
-        .limit(1);
-    }
+      const { promotionTransactions, promotions, businesses, users } = await import(
+        "@shared/schema-mysql"
+      );
+      const { db } = await import("../db");
+      const { eq, desc, and } = await import("drizzle-orm");
 
-    if (!business) {
-      return res.status(404).json({ error: "No tienes un bar registrado" });
-    }
-
-    const transactions = await db
-      .select()
-      .from(promotionTransactions)
-      .where(eq(promotionTransactions.businessId, business.id))
-      .orderBy(desc(promotionTransactions.createdAt));
-
-    // Enrich with promotion and user data
-    const enriched = await Promise.all(
-      transactions.map(async (transaction) => {
-        const [promotion] = await db
+      let business;
+      if (businessId) {
+        [business] = await db
           .select()
-          .from(promotions)
-          .where(eq(promotions.id, transaction.promotionId))
+          .from(businesses)
+          .where(and(eq(businesses.id, businessId), eq(businesses.ownerId, req.user!.id)))
           .limit(1);
-
-        const [user] = await db
-          .select({ name: users.name, phone: users.phone })
-          .from(users)
-          .where(eq(users.id, transaction.userId))
+      } else {
+        [business] = await db
+          .select()
+          .from(businesses)
+          .where(eq(businesses.ownerId, req.user!.id))
           .limit(1);
+      }
 
-        return {
-          ...transaction,
-          promotionTitle: promotion?.title || 'Promoción',
-          userName: user?.name || 'Cliente',
-          userPhone: user?.phone || '',
-        };
-      })
-    );
+      if (!business) {
+        return res.status(404).json({ error: "No tienes un bar registrado" });
+      }
 
-    res.json({ success: true, transactions: enriched });
-  } catch (error: any) {
-    console.error("Error loading business transactions:", error);
-    res.status(500).json({ error: error.message });
+      const transactions = await db
+        .select()
+        .from(promotionTransactions)
+        .where(eq(promotionTransactions.businessId, business.id))
+        .orderBy(desc(promotionTransactions.createdAt));
+
+      const enriched = await Promise.all(
+        transactions.map(async (transaction) => {
+          const [promotion] = await db
+            .select()
+            .from(promotions)
+            .where(eq(promotions.id, transaction.promotionId))
+            .limit(1);
+
+          const [user] = await db
+            .select({ name: users.name, phone: users.phone })
+            .from(users)
+            .where(eq(users.id, transaction.userId))
+            .limit(1);
+
+          return {
+            ...transaction,
+            promotionTitle: promotion?.title || "Promoción",
+            userName: user?.name || "Cliente",
+            userPhone: user?.phone || "",
+          };
+        })
+      );
+
+      res.json({ success: true, transactions: enriched });
+    } catch (error: any) {
+      console.error("Error loading business transactions:", error);
+      res.status(500).json({ error: error.message });
+    }
   }
-});
+);
 
 export default router;

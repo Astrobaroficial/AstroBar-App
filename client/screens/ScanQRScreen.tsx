@@ -6,6 +6,7 @@ import {
   ActivityIndicator,
   Platform,
   TextInput,
+  Alert,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useNavigation } from "@react-navigation/native";
@@ -17,14 +18,27 @@ import { CameraView, Camera } from "expo-camera";
 import { ThemedText } from "@/components/ThemedText";
 import { Button } from "@/components/Button";
 import { useTheme } from "@/hooks/useTheme";
+import { useBusiness } from "@/contexts/BusinessContext";
 import { Spacing, BorderRadius, AstroBarColors } from "@/constants/theme";
 import { apiRequest } from "@/lib/query-client";
+
+async function parseApiResponse(res: any): Promise<any> {
+  if (!res) return {};
+  if (typeof res.json === "function") {
+    return await res.json();
+  }
+  if (res.data !== undefined) {
+    return res.data;
+  }
+  return res;
+}
 
 export default function ScanQRScreen() {
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
+  const { selectedBusiness } = useBusiness();
   const navigation = useNavigation<any>();
-  
+
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [scanned, setScanned] = useState(false);
   const [manualCode, setManualCode] = useState("");
@@ -36,36 +50,107 @@ export default function ScanQRScreen() {
   }, []);
 
   const requestCameraPermission = async () => {
-    const { status } = await Camera.requestCameraPermissionsAsync();
-    setHasPermission(status === 'granted');
+    try {
+      const permissionFn =
+        typeof Camera?.requestCameraPermissionsAsync === "function"
+          ? Camera.requestCameraPermissionsAsync
+          : typeof Camera?.requestPermissionsAsync === "function"
+          ? Camera.requestPermissionsAsync
+          : null;
+
+      if (!permissionFn) {
+        setHasPermission(false);
+        return;
+      }
+
+      const { status } = await permissionFn();
+      setHasPermission(status === "granted");
+    } catch {
+      setHasPermission(false);
+    }
+  };
+
+  const triggerHaptic = (type: "success" | "error") => {
+    const fn =
+      type === "success"
+        ? Haptics?.notificationAsync
+        : Haptics?.notificationAsync;
+    const style =
+      type === "success"
+        ? Haptics?.NotificationFeedbackType?.Success
+        : Haptics?.NotificationFeedbackType?.Error;
+
+    if (typeof fn === "function" && style) {
+      fn(style).catch(() => {});
+    }
   };
 
   const handleBarCodeScanned = ({ data }: { data: string }) => {
-    if (scanned || isProcessing) return;
+    if (scanned || isProcessing || !data) return;
     setScanned(true);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    triggerHaptic("success");
     redeemPromotion(data);
   };
 
-  const redeemPromotion = async (qrCode: string) => {
+  const redeemPromotion = async (rawCode: string) => {
+    const cleanCode = String(rawCode || "").trim();
+    if (!cleanCode) {
+      Alert.alert("Código vacío", "Ingresá o escaneá un código QR válido.");
+      setScanned(false);
+      return;
+    }
+
     setIsProcessing(true);
 
     try {
-      const response = await apiRequest('POST', '/api/promotions/redeem', {
-        qrCode: qrCode.trim(),
-      });
-      const data = await response.json();
+      const payload: Record<string, any> = {
+        qrCode: cleanCode,
+      };
+      if (selectedBusiness?.id) {
+        payload.businessId = selectedBusiness.id;
+      }
 
-      if (data.success) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        alert('✅ Promoción canjeada exitosamente!\n\nEl cliente ganó 10 puntos.');
-        setScanned(false);
+      const response = await apiRequest("POST", "/api/promotions/redeem", payload);
+      const data = await parseApiResponse(response);
+
+      if (data && data.success) {
+        triggerHaptic("success");
         setManualCode("");
+        Alert.alert(
+          "Promoción canjeada",
+          data.message || "Promoción canjeada exitosamente. El cliente ganó 10 puntos.",
+          [
+            {
+              text: "Aceptar",
+              onPress: () => setScanned(false),
+            },
+          ]
+        );
+      } else {
+        triggerHaptic("error");
+        Alert.alert(
+          "No se pudo canjear",
+          data?.error || data?.message || "Código QR inválido o ya canjeado.",
+          [
+            {
+              text: "Reintentar",
+              onPress: () => setScanned(false),
+            },
+          ]
+        );
       }
     } catch (error: any) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      alert(`❌ Error: ${error.message || 'Código QR inválido'}`);
-      setScanned(false);
+      triggerHaptic("error");
+      Alert.alert(
+        "Error al validar QR",
+        error?.message || "No se pudo validar el código QR.",
+        [
+          {
+            text: "Reintentar",
+            onPress: () => setScanned(false),
+          },
+        ]
+      );
     } finally {
       setIsProcessing(false);
     }
@@ -73,7 +158,7 @@ export default function ScanQRScreen() {
 
   const handleManualSubmit = () => {
     if (!manualCode.trim()) {
-      alert('Ingresá un código QR');
+      Alert.alert("Código requerido", "Ingresá un código QR.");
       return;
     }
     redeemPromotion(manualCode);
@@ -97,13 +182,13 @@ export default function ScanQRScreen() {
         <ThemedText type="h3" style={{ marginTop: Spacing.lg }}>
           Sin acceso a cámara
         </ThemedText>
-        <ThemedText type="body" style={{ marginTop: Spacing.sm, textAlign: 'center', paddingHorizontal: Spacing.xl }}>
+        <ThemedText
+          type="body"
+          style={{ marginTop: Spacing.sm, textAlign: "center", paddingHorizontal: Spacing.xl }}
+        >
           Necesitamos acceso a la cámara para escanear códigos QR
         </ThemedText>
-        <Button
-          onPress={requestCameraPermission}
-          style={{ marginTop: Spacing.xl }}
-        >
+        <Button onPress={requestCameraPermission} style={{ marginTop: Spacing.xl }}>
           Solicitar Permiso
         </Button>
       </View>
@@ -113,14 +198,14 @@ export default function ScanQRScreen() {
   return (
     <View style={styles.fullContainer}>
       <LinearGradient
-        colors={['rgba(0,0,0,0.8)', 'transparent', 'rgba(0,0,0,0.8)']}
+        colors={["rgba(0,0,0,0.8)", "transparent", "rgba(0,0,0,0.8)"]}
         style={styles.overlay}
       >
         <View style={[styles.header, { paddingTop: insets.top + Spacing.md }]}>
           <Pressable onPress={() => navigation.goBack()} style={styles.backButton}>
             <Feather name="x" size={24} color="#FFFFFF" />
           </Pressable>
-          <ThemedText type="h3" style={{ color: '#FFFFFF' }}>
+          <ThemedText type="h3" style={{ color: "#FFFFFF" }}>
             Escanear QR
           </ThemedText>
           <Pressable onPress={() => setShowManual(!showManual)} style={styles.backButton}>
@@ -128,13 +213,13 @@ export default function ScanQRScreen() {
           </Pressable>
         </View>
 
-        {!showManual && Platform.OS !== 'web' && (
+        {!showManual && Platform.OS !== "web" && (
           <CameraView
             style={styles.camera}
             facing="back"
             onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
             barcodeScannerSettings={{
-              barcodeTypes: ['qr'],
+              barcodeTypes: ["qr"],
             }}
           />
         )}
@@ -148,7 +233,7 @@ export default function ScanQRScreen() {
           </View>
 
           <ThemedText type="body" style={styles.instruction}>
-            {isProcessing ? 'Procesando...' : 'Apuntá la cámara al código QR del cliente'}
+            {isProcessing ? "Procesando..." : "Apuntá la cámara al código QR del cliente"}
           </ThemedText>
 
           {showManual && (
@@ -170,7 +255,7 @@ export default function ScanQRScreen() {
                 disabled={isProcessing}
                 style={{ marginTop: Spacing.md }}
               >
-                {isProcessing ? <ActivityIndicator color="#FFFFFF" /> : 'CANJEAR'}
+                {isProcessing ? <ActivityIndicator color="#FFFFFF" /> : "CANJEAR"}
               </Button>
             </View>
           )}
@@ -178,7 +263,7 @@ export default function ScanQRScreen() {
           {isProcessing && (
             <View style={styles.processingOverlay}>
               <ActivityIndicator size="large" color="#FFFFFF" />
-              <ThemedText type="body" style={{ color: '#FFFFFF', marginTop: Spacing.md }}>
+              <ThemedText type="body" style={{ color: "#FFFFFF", marginTop: Spacing.md }}>
                 Validando...
               </ThemedText>
             </View>
@@ -192,12 +277,12 @@ export default function ScanQRScreen() {
 const styles = StyleSheet.create({
   fullContainer: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: "#000000",
   },
   container: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+    justifyContent: "center",
+    alignItems: "center",
   },
   camera: {
     ...StyleSheet.absoluteFillObject,
@@ -206,9 +291,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.md,
     zIndex: 10,
@@ -217,26 +302,26 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
   },
   content: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+    justifyContent: "center",
+    alignItems: "center",
     padding: Spacing.xl,
   },
   scanFrame: {
     width: 250,
     height: 250,
-    position: 'relative',
+    position: "relative",
   },
   corner: {
-    position: 'absolute',
+    position: "absolute",
     width: 40,
     height: 40,
-    borderColor: '#FFD700',
+    borderColor: "#FFD700",
     borderWidth: 4,
   },
   cornerTopLeft: {
@@ -264,15 +349,15 @@ const styles = StyleSheet.create({
     borderTopWidth: 0,
   },
   instruction: {
-    color: '#FFFFFF',
-    textAlign: 'center',
+    color: "#FFFFFF",
+    textAlign: "center",
     marginTop: Spacing.xl,
-    textShadowColor: 'rgba(0,0,0,0.8)',
+    textShadowColor: "rgba(0,0,0,0.8)",
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 4,
   },
   manualCard: {
-    width: '100%',
+    width: "100%",
     borderRadius: BorderRadius.xl,
     padding: Spacing.xl,
     marginTop: Spacing.xl,
@@ -282,13 +367,13 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.lg,
     paddingHorizontal: Spacing.lg,
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: "600",
     letterSpacing: 2,
   },
   processingOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.8)',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: "rgba(0,0,0,0.8)",
+    justifyContent: "center",
+    alignItems: "center",
   },
 });

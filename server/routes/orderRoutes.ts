@@ -9,8 +9,6 @@ const router = express.Router();
 const MP_ACCESS_TOKEN = process.env.MERCADO_PAGO_ACCESS_TOKEN || "";
 const BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "https://astrobar-app-production-4821.up.railway.app";
 
-const platformClient = new MercadoPagoConfig({ accessToken: MP_ACCESS_TOKEN });
-
 const handleCreateOrder = async (req: express.Request, res: express.Response) => {
   try {
     const userId = req.user!.id || req.user!.userId;
@@ -48,10 +46,10 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
     const mpRows = Array.isArray(mpResult[0]) ? mpResult[0] : mpResult;
     const mpAccount = mpRows[0];
 
-    if (!mpAccount || !mpAccount.mp_user_id) {
+    if (!mpAccount || !mpAccount.mp_user_id || !mpAccount.access_token) {
       return res.status(400).json({
         success: false,
-        error: 'El bar seleccionado aún no vinculó su cuenta de Mercado Pago para recibir ventas.',
+        error: 'El bar seleccionado aún no vinculó correctamente su cuenta de Mercado Pago para recibir ventas.',
       });
     }
 
@@ -118,7 +116,7 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
       )
     `);
 
-    // 6. Generar Preferencia de Mercado Pago
+    // 6. Generar Preferencia de Mercado Pago usando el access_token del DUEÑO DEL BAR
     const sellerMpUserId = Number(mpAccount.mp_user_id);
 
     let platformUserId: number | null = null;
@@ -131,6 +129,8 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
       console.warn("Could not parse platform user ID from token");
     }
 
+    const isSameAccountAsPlatform = Boolean(platformUserId && platformUserId === sellerMpUserId);
+
     const preferenceBody: any = {
       items: orderItems.map((item) => ({
         id: item.productId,
@@ -139,7 +139,6 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
         unit_price: item.productPrice,
         currency_id: 'ARS',
       })),
-      marketplace_fee: platformFee,
       external_reference: orderId,
       notification_url: `${BASE_URL}/api/mp/webhook`,
       back_urls: {
@@ -150,11 +149,12 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
       auto_return: 'approved',
     };
 
-    if (!platformUserId || platformUserId !== sellerMpUserId) {
-      preferenceBody.sponsor_id = sellerMpUserId;
+    if (!isSameAccountAsPlatform && platformFee > 0) {
+      preferenceBody.marketplace_fee = platformFee;
     }
 
-    const mpPreference = new Preference(platformClient);
+    const sellerClient = new MercadoPagoConfig({ accessToken: mpAccount.access_token });
+    const mpPreference = new Preference(sellerClient);
     const preferenceResult = await mpPreference.create({ body: preferenceBody });
 
     res.json({
