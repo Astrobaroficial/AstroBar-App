@@ -32,7 +32,7 @@ export async function apiRequest(
   method: string,
   route: string,
   data?: unknown
-): Promise<any> {
+): Promise<Response> {
   const baseUrl = getApiUrl();
   const cleanRoute = route.startsWith("/") ? route : `/${route}`;
   const url = cleanRoute.startsWith("http") ? cleanRoute : `${baseUrl}${cleanRoute}`;
@@ -53,31 +53,7 @@ export async function apiRequest(
     options.body = JSON.stringify(data);
   }
 
-  const response = await fetch(url, options);
-
-  const rawText = await response.text().catch(() => "");
-  let parsedData: any = {};
-
-  if (rawText) {
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      parsedData = { message: rawText };
-    }
-  }
-
-  if (!response.ok) {
-    const errorMessage =
-      parsedData?.error ||
-      parsedData?.message ||
-      `Error HTTP ${response.status}`;
-    const err: any = new Error(errorMessage);
-    err.status = response.status;
-    err.data = parsedData;
-    throw err;
-  }
-
-  return parsedData;
+  return await fetch(url, options);
 }
 
 export const queryClient = new QueryClient({
