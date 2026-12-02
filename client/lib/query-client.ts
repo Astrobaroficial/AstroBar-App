@@ -2,6 +2,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const DEFAULT_BACKEND_URL = "https://astrobar-app-production-4821.up.railway.app";
+const TOKEN_KEYS = ["@astrobar_token", "token", "authToken"];
+
+let cachedAuthToken: string | null = null;
 
 export function getApiUrl(): string {
   const envUrl =
@@ -12,20 +15,50 @@ export function getApiUrl(): string {
   return String(envUrl).trim().replace(/\/+$/, "");
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  try {
-    const token =
-      (await AsyncStorage.getItem("@astrobar_token")) ||
-      (await AsyncStorage.getItem("token")) ||
-      (await AsyncStorage.getItem("authToken"));
+export async function setTokenCache(token: string | null): Promise<void> {
+  cachedAuthToken = token && token.trim().length > 0 ? token.trim() : null;
 
-    if (token) {
-      return { Authorization: `Bearer ${token}` };
+  try {
+    if (cachedAuthToken) {
+      await AsyncStorage.setItem("@astrobar_token", cachedAuthToken);
+    } else {
+      await Promise.all(TOKEN_KEYS.map((k) => AsyncStorage.removeItem(k)));
+    }
+  } catch {
+    // Ignorar errores de storage
+  }
+}
+
+export async function clearTokenCache(): Promise<void> {
+  cachedAuthToken = null;
+  try {
+    await Promise.all(TOKEN_KEYS.map((k) => AsyncStorage.removeItem(k)));
+  } catch {
+    // Ignorar errores de storage
+  }
+}
+
+async function resolveAuthToken(): Promise<string | null> {
+  if (cachedAuthToken) return cachedAuthToken;
+
+  try {
+    for (const key of TOKEN_KEYS) {
+      const value = await AsyncStorage.getItem(key);
+      if (value && value.trim().length > 0) {
+        cachedAuthToken = value.trim();
+        return cachedAuthToken;
+      }
     }
   } catch {
     // Ignorar errores de lectura de storage
   }
-  return {};
+
+  return null;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const token = await resolveAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export async function apiRequest(
