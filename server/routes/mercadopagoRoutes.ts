@@ -23,6 +23,42 @@ function normalizeCommissionRate(rawValue: unknown): number {
   return num > 1 ? num / 100 : num;
 }
 
+function normalizeRows(rawResult: any): any[] {
+  if (!rawResult) return [];
+  if (Array.isArray(rawResult)) {
+    return Array.isArray(rawResult[0]) ? rawResult[0] : rawResult;
+  }
+  if (Array.isArray(rawResult.rows)) {
+    return rawResult.rows;
+  }
+  return [];
+}
+
+async function fetchPaymentFromMercadoPago(
+  paymentId: string | number,
+  tokens: string[]
+): Promise<{ payment: any | null; usedToken?: string }> {
+  const uniqueTokens = Array.from(new Set(tokens.filter((t) => typeof t === "string" && t.trim().length > 0)));
+
+  for (const token of uniqueTokens) {
+    try {
+      const response = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (response.ok) {
+        const data = await response.json();
+        return { payment: data, usedToken: token };
+      }
+    } catch (err) {
+      console.warn(`⚠️ Error consultando pago ${paymentId} en MP con token parcial:`, err);
+    }
+  }
+
+  return { payment: null };
+}
+
 // ==========================================
 // 1. OAUTH - Iniciar vinculación de cuenta MP (Bares o Admin)
 // ==========================================
@@ -31,11 +67,17 @@ router.get("/connect", authenticateToken, async (req, res) => {
     let stateParam = "PLATFORM";
 
     if (req.user!.role === "business_owner") {
-      const [business] = await db
+      const requestedBusinessId =
+        typeof req.query.businessId === "string" ? req.query.businessId.trim() : "";
+      const ownerBusinesses = await db
         .select()
         .from(businesses)
-        .where(eq(businesses.ownerId, req.user!.id))
-        .limit(1);
+        .where(eq(businesses.ownerId, req.user!.id));
+
+      const business =
+        (requestedBusinessId && ownerBusinesses.find((b) => b.id === requestedBusinessId)) ||
+        ownerBusinesses[0];
+
       if (!business) {
         return res.status(404).json({ error: "Negocio no encontrado" });
       }
@@ -201,11 +243,17 @@ router.get("/status", authenticateToken, async (req, res) => {
     let targetId = "PLATFORM";
 
     if (req.user!.role === "business_owner") {
-      const [business] = await db
+      const requestedBusinessId =
+        typeof req.query.businessId === "string" ? req.query.businessId.trim() : "";
+      const ownerBusinesses = await db
         .select()
         .from(businesses)
-        .where(eq(businesses.ownerId, req.user!.id))
-        .limit(1);
+        .where(eq(businesses.ownerId, req.user!.id));
+
+      const business =
+        (requestedBusinessId && ownerBusinesses.find((b) => b.id === requestedBusinessId)) ||
+        ownerBusinesses[0];
+
       if (!business) return res.status(404).json({ error: "Negocio no encontrado" });
       targetId = business.id;
     } else if (req.user!.role !== "admin" && req.user!.role !== "super_admin") {
@@ -243,11 +291,17 @@ router.post("/disconnect", authenticateToken, async (req, res) => {
     let targetId = "PLATFORM";
 
     if (req.user!.role === "business_owner") {
-      const [business] = await db
+      const requestedBusinessId =
+        typeof req.body?.businessId === "string" ? req.body.businessId.trim() : "";
+      const ownerBusinesses = await db
         .select()
         .from(businesses)
-        .where(eq(businesses.ownerId, req.user!.id))
-        .limit(1);
+        .where(eq(businesses.ownerId, req.user!.id));
+
+      const business =
+        (requestedBusinessId && ownerBusinesses.find((b) => b.id === requestedBusinessId)) ||
+        ownerBusinesses[0];
+
       if (!business) return res.status(404).json({ error: "Negocio no encontrado" });
       targetId = business.id;
     } else if (req.user!.role !== "admin" && req.user!.role !== "super_admin") {
@@ -331,7 +385,6 @@ router.post("/create-payment", authenticateToken, async (req, res) => {
     const platformFee = rawFee > 0 && rawFee < totalAmount ? Number(rawFee.toFixed(2)) : 0;
     const businessAmount = Number((totalAmount - platformFee).toFixed(2));
 
-    // Usar el accessToken del vendedor (bar) con marketplace_fee para que la comisión vaya a la app/plataforma
     const sellerClient = new MercadoPagoConfig({ accessToken: barAccount.accessToken });
 
     const preferenceBody: any = {
@@ -406,25 +459,65 @@ router.post("/webhook", async (req, res) => {
         .limit(1);
       const activePlatformToken = platformAccount?.accessToken || MP_ACCESS_TOKEN_ENV;
 
-      const paymentResponse = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
-        headers: {
-          Authorization: `Bearer ${activePlatformToken}`,
-        },
-      });
+      // Primero intentamos obtener el external_reference usando el token de plataforma o de cualquier cuenta MP activa
+      const allMpAccounts = await db.select().from(mercadopagoAccounts);
+      const candidateTokens: string[] = [
+        activePlatformToken,
+        ...allMpAccounts.map((acc) => acc.accessToken).filter(Boolean) as string[],
+      ];
 
-      if (!paymentResponse.ok) {
-        console.warn(`⚠️ No se pudo verificar pago ${paymentId} en MP (status ${paymentResponse.status})`);
+      const { payment } = await fetchPaymentFromMercadoPago(paymentId, candidateTokens);
+
+      if (!payment) {
+        console.warn(`⚠️ No se pudo verificar pago ${paymentId} en MP con ningún token disponible`);
         return res.status(200).send("OK");
       }
 
-      const payment: any = await paymentResponse.json();
-      const transactionId = payment?.external_reference;
+      const referenceId = payment?.external_reference ? String(payment.external_reference) : "";
 
-      if (payment?.status === "approved" && transactionId) {
+      if (payment?.status === "approved" && referenceId) {
+        // 1. Revisar si es un pedido normal de menú en la tabla 'orders'
+        const orderRows = normalizeRows(
+          await db.execute(sql`
+            SELECT id, business_id, status, total
+            FROM orders
+            WHERE id = ${referenceId}
+            LIMIT 1
+          `)
+        );
+
+        if (orderRows.length > 0) {
+          const order = orderRows[0];
+          const [barMp] = await db
+            .select()
+            .from(mercadopagoAccounts)
+            .where(eq(mercadopagoAccounts.businessId, String(order.business_id)))
+            .limit(1);
+
+          // Revalidar pago con el access_token del bar vendedor si existe
+          const verifiedOrderPayment = barMp?.accessToken
+            ? (await fetchPaymentFromMercadoPago(paymentId, [barMp.accessToken])).payment || payment
+            : payment;
+
+          if (verifiedOrderPayment?.status === "approved") {
+            const currentStatus = String(order.status || "").toLowerCase();
+            if (currentStatus === "pending") {
+              await db.execute(sql`
+                UPDATE orders
+                SET status = 'confirmed', updated_at = NOW()
+                WHERE id = ${referenceId}
+              `);
+              console.log(`✅ Pedido de menú ${referenceId} confirmado vía pago MP ${paymentId}`);
+            }
+          }
+          return res.status(200).send("OK");
+        }
+
+        // 2. Revisar si es una transacción de promoción en 'promotion_transactions'
         const [existingTx] = await db
           .select()
           .from(promotionTransactions)
-          .where(eq(promotionTransactions.id, String(transactionId)))
+          .where(eq(promotionTransactions.id, referenceId))
           .limit(1);
 
         if (existingTx) {
@@ -433,7 +526,7 @@ router.post("/webhook", async (req, res) => {
 
           if (expectedAmount > 0 && Math.abs(paidAmount - expectedAmount) > 0.05) {
             console.warn(
-              `⚠️ Monto discrepante en tx ${transactionId}: MP=${paidAmount}, esperado=${expectedAmount}`
+              `⚠️ Monto discrepante en tx ${referenceId}: MP=${paidAmount}, esperado=${expectedAmount}`
             );
           }
 
@@ -445,10 +538,10 @@ router.post("/webhook", async (req, res) => {
                 mpPaymentId: String(paymentId),
                 updatedAt: new Date(),
               })
-              .where(eq(promotionTransactions.id, String(transactionId)));
+              .where(eq(promotionTransactions.id, referenceId));
 
             console.log(
-              `✅ Pago ${paymentId} aprobado y confirmado para transacción ${transactionId} (fee_details: ${JSON.stringify(
+              `✅ Pago ${paymentId} aprobado y confirmado para transacción ${referenceId} (fee_details: ${JSON.stringify(
                 payment.fee_details || []
               )})`
             );
