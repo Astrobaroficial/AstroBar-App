@@ -73,6 +73,13 @@ export function clearTokenCache() {
   tokenCacheTime = 0;
 }
 
+function normalizeRoute(route: unknown): string {
+  if (typeof route !== "string" || !route.trim()) {
+    throw new Error("Ruta inválida enviada a la API");
+  }
+  return route.trim().replace(/^\//, "");
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -134,7 +141,7 @@ export async function apiRequest(
   data?: unknown | undefined,
 ): Promise<Response> {
   const baseUrl = getApiUrl().replace(/\/$/, "");
-  const cleanRoute = route.replace(/^\//, "");
+  const cleanRoute = normalizeRoute(route);
   const url = `${baseUrl}/${cleanRoute}`;
 
   const headers = await buildHeaders(data !== undefined);
@@ -181,7 +188,7 @@ export async function apiRequestRaw(
   data?: unknown | undefined,
 ): Promise<Response> {
   const baseUrl = getApiUrl().replace(/\/$/, "");
-  const cleanRoute = route.replace(/^\//, "");
+  const cleanRoute = normalizeRoute(route);
   const url = `${baseUrl}/${cleanRoute}`;
 
   const headers = await buildHeaders(data !== undefined);

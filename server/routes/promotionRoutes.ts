@@ -111,7 +111,7 @@ router.get("/:id", async (req, res) => {
 
 // PROTECTED ROUTES
 
-// Accept promotion (create transaction)
+// Accept promotion (create pending transaction)
 router.post("/:id/accept", authenticateToken, async (req, res) => {
   try {
     const { promotions, promotionTransactions, businesses, users } = await import(
@@ -849,7 +849,7 @@ router.post("/:id/pay", authenticateToken, async (req, res) => {
   }
 });
 
-// Redeem promotion with QR code (business owner scans)
+// Redeem promotion with QR code (business owner scans only confirmed/paid transactions)
 router.post("/redeem", authenticateToken, requireRole("business_owner"), async (req, res) => {
   try {
     const { promotionTransactions, userPoints, businesses } = await import("@shared/schema-mysql");
@@ -906,7 +906,14 @@ router.post("/redeem", authenticateToken, requireRole("business_owner"), async (
       return res.status(400).json({ success: false, error: "Esta promoción fue cancelada" });
     }
 
-    if (currentStatus !== "pending" && currentStatus !== "confirmed") {
+    if (currentStatus === "pending") {
+      return res.status(400).json({
+        success: false,
+        error: "El pago de esta promoción aún no fue confirmado.",
+      });
+    }
+
+    if (currentStatus !== "confirmed") {
       return res
         .status(400)
         .json({ success: false, error: "Esta promoción no está disponible para canje" });

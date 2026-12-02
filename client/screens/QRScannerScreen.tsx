@@ -13,33 +13,73 @@ export default function QRScannerScreen() {
 
   useEffect(() => {
     (async () => {
-      const { status } = await Camera.requestCameraPermissionsAsync();
-      setHasPermission(status === "granted");
+      try {
+        const { status } = await Camera.requestCameraPermissionsAsync();
+        setHasPermission(status === "granted");
+      } catch {
+        setHasPermission(false);
+      }
     })();
   }, []);
 
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
     if (scanned || loading) return;
-    
+
+    const cleanCode = String(data || "").trim();
+    if (!cleanCode) return;
+
     setScanned(true);
     setLoading(true);
 
     try {
-      const response = await apiRequest("/api/promotions/redeem", {
-        method: "POST",
-        body: JSON.stringify({ qrCode: data }),
+      const response = await apiRequest("POST", "/api/promotions/redeem", {
+        qrCode: cleanCode,
       });
+      const result = typeof response?.json === "function" ? await response.json() : response;
 
-      if (response.success) {
+      if (result?.success) {
+        const tx = result?.transaction;
+        const details = tx
+          ? `\nCliente: ${tx.userId ?? "-"}\nMonto: $${tx.amountPaid ?? "-"}`
+          : "";
+
         Alert.alert(
           "✅ Promoción Canjeada",
-          `Cliente: ${response.transaction.userId}\nMonto: $${response.transaction.amountPaid}`,
-          [{ text: "OK", onPress: () => { setScanned(false); setLoading(false); } }]
+          (result.message || "Promoción canjeada exitosamente.") + details,
+          [
+            {
+              text: "OK",
+              onPress: () => {
+                setScanned(false);
+                setLoading(false);
+              },
+            },
+          ]
+        );
+      } else {
+        Alert.alert(
+          "❌ Error",
+          result?.error || result?.message || "No se pudo canjear la promoción",
+          [
+            {
+              text: "Reintentar",
+              onPress: () => {
+                setScanned(false);
+                setLoading(false);
+              },
+            },
+          ]
         );
       }
     } catch (error: any) {
-      Alert.alert("❌ Error", error.message || "No se pudo canjear la promoción", [
-        { text: "Reintentar", onPress: () => { setScanned(false); setLoading(false); } }
+      Alert.alert("❌ Error", error?.message || "No se pudo canjear la promoción", [
+        {
+          text: "Reintentar",
+          onPress: () => {
+            setScanned(false);
+            setLoading(false);
+          },
+        },
       ]);
     }
   };

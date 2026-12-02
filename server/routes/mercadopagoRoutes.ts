@@ -38,7 +38,9 @@ async function fetchPaymentFromMercadoPago(
   paymentId: string | number,
   tokens: string[]
 ): Promise<{ payment: any | null; usedToken?: string }> {
-  const uniqueTokens = Array.from(new Set(tokens.filter((t) => typeof t === "string" && t.trim().length > 0)));
+  const uniqueTokens = Array.from(
+    new Set(tokens.filter((t) => typeof t === "string" && t.trim().length > 0))
+  );
 
   for (const token of uniqueTokens) {
     try {
@@ -338,6 +340,16 @@ router.post("/create-payment", authenticateToken, async (req, res) => {
       return res.status(404).json({ error: "Transacción no encontrada" });
     }
 
+    if (String(transaction.userId) !== String(req.user!.id)) {
+      return res.status(403).json({ error: "No tenés permiso para pagar esta transacción" });
+    }
+
+    if (String(transaction.status || "").toLowerCase() !== "pending") {
+      return res.status(400).json({
+        error: `La transacción ya está en estado "${transaction.status}"`,
+      });
+    }
+
     const [barAccount] = await db
       .select()
       .from(mercadopagoAccounts)
@@ -451,7 +463,10 @@ router.post("/webhook", async (req, res) => {
     const type = req.body?.type || req.query?.type || req.query?.topic;
     const paymentId = req.body?.data?.id || req.query?.["data.id"] || req.query?.id;
 
-    if ((type === "payment" || type === "payment.updated" || type === "payment.created") && paymentId) {
+    if (
+      (type === "payment" || type === "payment.updated" || type === "payment.created") &&
+      paymentId
+    ) {
       const [platformAccount] = await db
         .select()
         .from(mercadopagoAccounts)
@@ -459,17 +474,18 @@ router.post("/webhook", async (req, res) => {
         .limit(1);
       const activePlatformToken = platformAccount?.accessToken || MP_ACCESS_TOKEN_ENV;
 
-      // Primero intentamos obtener el external_reference usando el token de plataforma o de cualquier cuenta MP activa
       const allMpAccounts = await db.select().from(mercadopagoAccounts);
       const candidateTokens: string[] = [
         activePlatformToken,
-        ...allMpAccounts.map((acc) => acc.accessToken).filter(Boolean) as string[],
+        ...(allMpAccounts.map((acc) => acc.accessToken).filter(Boolean) as string[]),
       ];
 
       const { payment } = await fetchPaymentFromMercadoPago(paymentId, candidateTokens);
 
       if (!payment) {
-        console.warn(`⚠️ No se pudo verificar pago ${paymentId} en MP con ningún token disponible`);
+        console.warn(
+          `⚠️ No se pudo verificar pago ${paymentId} en MP con ningún token disponible`
+        );
         return res.status(200).send("OK");
       }
 
@@ -494,7 +510,6 @@ router.post("/webhook", async (req, res) => {
             .where(eq(mercadopagoAccounts.businessId, String(order.business_id)))
             .limit(1);
 
-          // Revalidar pago con el access_token del bar vendedor si existe
           const verifiedOrderPayment = barMp?.accessToken
             ? (await fetchPaymentFromMercadoPago(paymentId, [barMp.accessToken])).payment || payment
             : payment;
@@ -530,7 +545,7 @@ router.post("/webhook", async (req, res) => {
             );
           }
 
-          if (existingTx.status !== "confirmed") {
+          if (existingTx.status !== "confirmed" && existingTx.status !== "redeemed") {
             await db
               .update(promotionTransactions)
               .set({
