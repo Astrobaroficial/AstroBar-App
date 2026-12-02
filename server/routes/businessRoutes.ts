@@ -27,6 +27,22 @@ function extractBusinessId(req: express.Request, bodyBusinessId?: unknown): stri
   return undefined;
 }
 
+function normalizeRows(rawResult: any): any[] {
+  if (!rawResult) return [];
+  if (Array.isArray(rawResult)) {
+    return Array.isArray(rawResult[0]) ? rawResult[0] : rawResult;
+  }
+  if (Array.isArray(rawResult.rows)) {
+    return rawResult.rows;
+  }
+  return [];
+}
+
+function getOrderAmountPesos(order: any): number {
+  const val = Number(order.productos_base ?? order.subtotal ?? order.total ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
 async function moderateReviewInput(params: {
   userId: string;
   rating: number;
@@ -223,19 +239,40 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
       .from(promotionTransactions)
       .where(eq(promotionTransactions.businessId, business.id))
       .orderBy(desc(promotionTransactions.createdAt));
-    const pendingTransactions = transactions.filter((t) => t.status === "pending");
-    const today = new Date();
-    const todayTransactions = transactions.filter(
-      (t) => new Date(t.createdAt).toDateString() === today.toDateString()
+
+    const menuOrders = normalizeRows(
+      await db.execute(sql`
+        SELECT id, status, total, productos_base, subtotal, created_at
+        FROM orders
+        WHERE business_id = ${business.id}
+        ORDER BY created_at DESC
+      `)
+    ).filter((o: any) => String(o.status || "").toLowerCase() !== "cancelled");
+
+    const pendingTransactions = transactions.filter(
+      (t) => t.status === "pending" || t.status === "confirmed"
     );
+    const pendingMenuOrders = menuOrders.filter((o: any) => {
+      const st = String(o.status || "").toLowerCase();
+      return st === "pending" || st === "confirmed" || st === "paid" || st === "preparing";
+    });
+
+    const today = new Date();
+    const isToday = (d: any) => {
+      if (!d) return false;
+      const parsed = new Date(d);
+      return !Number.isNaN(parsed.getTime()) && parsed.toDateString() === today.toDateString();
+    };
+
+    const todayTransactions = transactions.filter((t) => isToday(t.createdAt));
+    const todayMenuOrders = menuOrders.filter((o: any) => isToday(o.created_at));
 
     const paidTransactions = todayTransactions.filter(
-      (t) => t.status === "pending" || t.status === "redeemed"
+      (t) => t.status === "pending" || t.status === "confirmed" || t.status === "redeemed"
     );
-    const todayRevenue = paidTransactions.reduce(
-      (sum, t) => sum + (Number(t.businessRevenue) || 0),
-      0
-    );
+    const todayRevenue =
+      paidTransactions.reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      todayMenuOrders.reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
 
     const now = new Date();
     const activePromotions = await db
@@ -256,9 +293,8 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
     const commissionDecimal = await CommissionService.getBusinessCommission(business.id);
     const platformCommission = commissionDecimal <= 1 ? commissionDecimal * 100 : commissionDecimal;
 
-    const recentTransactions = transactions
-      .filter((t) => t.status === "redeemed" || t.status === "pending")
-      .slice(0, 10)
+    const recentPromoOrders = transactions
+      .filter((t) => t.status === "redeemed" || t.status === "pending" || t.status === "confirmed")
       .map((t) => ({
         id: t.id,
         status: t.status === "redeemed" ? "delivered" : "pending",
@@ -267,15 +303,30 @@ router.get("/dashboard", authenticateToken, requireRole("business_owner"), async
         createdAt: t.createdAt,
       }));
 
+    const recentDirectOrders = menuOrders.map((o: any) => {
+      const st = String(o.status || "pending").toLowerCase();
+      return {
+        id: o.id,
+        status: st === "delivered" || st === "completed" ? "delivered" : "pending",
+        subtotal: getOrderAmountPesos(o),
+        customerName: "Cliente (Menú)",
+        createdAt: o.created_at,
+      };
+    });
+
+    const recentTransactions = [...recentPromoOrders, ...recentDirectOrders]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 10);
+
     res.json({
       success: true,
       dashboard: {
         business,
         isOpen: Boolean(business.isOpen),
-        pendingOrders: Number(pendingTransactions.length) || 0,
-        todayOrders: Number(todayTransactions.length) || 0,
+        pendingOrders: Number(pendingTransactions.length + pendingMenuOrders.length) || 0,
+        todayOrders: Number(todayTransactions.length + todayMenuOrders.length) || 0,
         todayRevenue: Number(todayRevenue) || 0,
-        totalOrders: Number(transactions.length) || 0,
+        totalOrders: Number(transactions.length + menuOrders.length) || 0,
         recentOrders: recentTransactions,
         activePromotions: {
           total: Number(activePromotions.length) || 0,
@@ -315,31 +366,70 @@ router.get("/stats", authenticateToken, requireRole("business_owner"), async (re
       .from(promotionTransactions)
       .where(eq(promotionTransactions.businessId, business.id))
       .orderBy(desc(promotionTransactions.createdAt));
+
+    const menuOrders = normalizeRows(
+      await db.execute(sql`
+        SELECT id, status, total, productos_base, subtotal, created_at, delivered_at
+        FROM orders
+        WHERE business_id = ${business.id}
+        ORDER BY created_at DESC
+      `)
+    );
+
     const redeemedTransactions = transactions.filter((t) => t.status === "redeemed");
     const paidTransactions = transactions.filter(
-      (t) => t.status === "pending" || t.status === "redeemed"
+      (t) => t.status === "pending" || t.status === "confirmed" || t.status === "redeemed"
     );
-    const totalRevenue = paidTransactions.reduce(
-      (sum, t) => sum + (Number(t.businessRevenue) || 0),
-      0
+
+    const activeMenuOrders = menuOrders.filter(
+      (o: any) => String(o.status || "").toLowerCase() !== "cancelled"
     );
+    const completedMenuOrders = activeMenuOrders.filter((o: any) => {
+      const st = String(o.status || "").toLowerCase();
+      return st === "confirmed" || st === "paid" || st === "delivered" || st === "completed";
+    });
+
+    const totalRevenue =
+      paidTransactions.reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      activeMenuOrders.reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
 
     const today = new Date();
     const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     const weekStart = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
 
-    const todayRevenue = paidTransactions
-      .filter((t) => new Date(t.createdAt) >= todayStart)
-      .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    const weekRevenue = paidTransactions
-      .filter((t) => new Date(t.createdAt) >= weekStart)
-      .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    const monthRevenue = paidTransactions
-      .filter((t) => new Date(t.createdAt) >= monthStart)
-      .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
+    const todayRevenue =
+      paidTransactions
+        .filter((t) => new Date(t.createdAt) >= todayStart)
+        .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      activeMenuOrders
+        .filter((o: any) => new Date(o.created_at) >= todayStart)
+        .reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
+
+    const weekRevenue =
+      paidTransactions
+        .filter((t) => new Date(t.createdAt) >= weekStart)
+        .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      activeMenuOrders
+        .filter((o: any) => new Date(o.created_at) >= weekStart)
+        .reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
+
+    const monthRevenue =
+      paidTransactions
+        .filter((t) => new Date(t.createdAt) >= monthStart)
+        .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      activeMenuOrders
+        .filter((o: any) => new Date(o.created_at) >= monthStart)
+        .reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
+
+    const totalCompletedCount = redeemedTransactions.length + completedMenuOrders.length;
+    const totalActiveCount = paidTransactions.length + activeMenuOrders.length;
     const avgValue =
-      redeemedTransactions.length > 0 ? Math.round(totalRevenue / redeemedTransactions.length) : 0;
+      totalCompletedCount > 0
+        ? Math.round(totalRevenue / totalCompletedCount)
+        : totalActiveCount > 0
+        ? Math.round(totalRevenue / totalActiveCount)
+        : 0;
 
     const topProductsResult = await db.execute(sql`
       SELECT p.title as name, COUNT(*) as quantity, SUM(pt.business_revenue) as revenue
@@ -348,26 +438,33 @@ router.get("/stats", authenticateToken, requireRole("business_owner"), async (re
       WHERE pt.business_id = ${business.id} AND pt.status = 'redeemed'
       GROUP BY p.id ORDER BY quantity DESC LIMIT 5
     `);
-    const topProducts = (
-      Array.isArray(topProductsResult[0]) ? topProductsResult[0] : topProductsResult
-    ).map((p: any) => ({
+    const topProducts = normalizeRows(topProductsResult).map((p: any) => ({
       name: p.name,
       quantity: Number(p.quantity),
       revenue: Number(p.revenue),
     }));
-    const cancelledCount = transactions.filter((t) => t.status === "cancelled").length;
+
+    const cancelledCount =
+      transactions.filter((t) => t.status === "cancelled").length +
+      menuOrders.filter((o: any) => String(o.status || "").toLowerCase() === "cancelled").length;
+    const allCount = transactions.length + menuOrders.length;
     const cancellationRate =
-      transactions.length > 0 ? Math.round((cancelledCount / transactions.length) * 100) : 0;
+      allCount > 0 ? Math.round((cancelledCount / allCount) * 100) : 0;
 
     const hourlyStats = new Map<number, number>();
     redeemedTransactions.forEach((t) => {
       const hour = new Date(t.redeemedAt || t.createdAt).getHours();
       hourlyStats.set(hour, (hourlyStats.get(hour) || 0) + 1);
     });
+    activeMenuOrders.forEach((o: any) => {
+      const hour = new Date(o.created_at).getHours();
+      hourlyStats.set(hour, (hourlyStats.get(hour) || 0) + 1);
+    });
     const peakHours = Array.from(hourlyStats.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
       .map(([hour, count]) => ({ hour, count }));
+
     const topUsersResult = await db.execute(sql`
       SELECT u.name, u.phone, COUNT(*) as redemptions, SUM(pt.amount_paid) as totalSpent
       FROM promotion_transactions pt
@@ -375,22 +472,21 @@ router.get("/stats", authenticateToken, requireRole("business_owner"), async (re
       WHERE pt.business_id = ${business.id} AND pt.status = 'redeemed'
       GROUP BY u.id ORDER BY redemptions DESC LIMIT 5
     `);
-    const topUsers = (
-      Array.isArray(topUsersResult[0]) ? topUsersResult[0] : topUsersResult
-    ).map((u: any) => ({
+    const topUsers = normalizeRows(topUsersResult).map((u: any) => ({
       name: u.name,
       phone: u.phone,
       redemptions: Number(u.redemptions),
       totalSpent: Number(u.totalSpent),
     }));
+
     res.json({
       success: true,
       businessId: business.id,
       businessName: business.name,
       revenue: { today: todayRevenue, week: weekRevenue, month: monthRevenue, total: totalRevenue },
       orders: {
-        total: transactions.length,
-        completed: redeemedTransactions.length,
+        total: allCount,
+        completed: totalCompletedCount,
         cancelled: cancelledCount,
         avgValue,
       },
@@ -513,20 +609,45 @@ router.get("/wallet-stats", authenticateToken, requireRole("business_owner"), as
       .from(promotionTransactions)
       .where(inArray(promotionTransactions.businessId, businessIds));
 
-    const paidTransactions = allTransactions.filter(
-      (t) => t.status === "pending" || t.status === "redeemed"
-    );
-    const totalEarnings = paidTransactions.reduce(
-      (sum, t) => sum + (Number(t.businessRevenue) || 0),
-      0
-    );
+    const allMenuOrders = normalizeRows(
+      await db.execute(sql`
+        SELECT id, status, total, productos_base, subtotal
+        FROM orders
+        WHERE business_id IN (${sql.join(
+          businessIds.map((id) => sql`${id}`),
+          sql`, `
+        )})
+      `)
+    ).filter((o: any) => String(o.status || "").toLowerCase() !== "cancelled");
 
-    const pendingBalance = allTransactions
-      .filter((t) => t.status === "pending")
-      .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
-    const availableBalance = allTransactions
-      .filter((t) => t.status === "redeemed")
-      .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0);
+    const paidTransactions = allTransactions.filter(
+      (t) => t.status === "pending" || t.status === "confirmed" || t.status === "redeemed"
+    );
+    const totalEarnings =
+      paidTransactions.reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      allMenuOrders.reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
+
+    const pendingBalance =
+      allTransactions
+        .filter((t) => t.status === "pending" || t.status === "confirmed")
+        .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      allMenuOrders
+        .filter((o: any) => {
+          const st = String(o.status || "").toLowerCase();
+          return st === "pending" || st === "preparing";
+        })
+        .reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
+
+    const availableBalance =
+      allTransactions
+        .filter((t) => t.status === "redeemed")
+        .reduce((sum, t) => sum + (Number(t.businessRevenue) || 0), 0) +
+      allMenuOrders
+        .filter((o: any) => {
+          const st = String(o.status || "").toLowerCase();
+          return st === "confirmed" || st === "paid" || st === "delivered" || st === "completed";
+        })
+        .reduce((sum: number, o: any) => sum + getOrderAmountPesos(o), 0);
 
     const requestedBusinessId = extractBusinessId(req);
     const activeTargetBusiness =
@@ -536,6 +657,8 @@ router.get("/wallet-stats", authenticateToken, requireRole("business_owner"), as
     const commissionDecimal = await CommissionService.getBusinessCommission(activeTargetBusiness.id);
     const platformCommission = commissionDecimal <= 1 ? commissionDecimal * 100 : commissionDecimal;
 
+    const totalTxCount = paidTransactions.length + allMenuOrders.length;
+
     res.json({
       success: true,
       stats: {
@@ -543,10 +666,10 @@ router.get("/wallet-stats", authenticateToken, requireRole("business_owner"), as
         pendingBalance,
         availableBalance,
         platformCommission,
-        totalTransactions: paidTransactions.length,
+        totalTransactions: totalTxCount,
         thisMonthEarnings: totalEarnings,
         pendingPayouts: pendingBalance,
-        averageOrderValue: paidTransactions.length > 0 ? totalEarnings / paidTransactions.length : 0,
+        averageOrderValue: totalTxCount > 0 ? totalEarnings / totalTxCount : 0,
       },
     });
   } catch (error: any) {
@@ -607,11 +730,11 @@ router.get("/payment-history", authenticateToken, requireRole("business_owner"),
       )})
     `;
     if (filter === "sales") query = sql`${query} AND pt.status = 'redeemed'`;
-    else if (filter === "pending") query = sql`${query} AND pt.status = 'pending'`;
+    else if (filter === "pending") query = sql`${query} AND pt.status IN ('pending', 'confirmed')`;
     query = sql`${query} ORDER BY pt.created_at DESC`;
     const result: any = await db.execute(query);
-    const allTransactions = Array.isArray(result[0]) ? result[0] : result;
-    const mapped = allTransactions.map((t: any) => ({
+    const allTransactions = normalizeRows(result);
+    const mappedPromos = allTransactions.map((t: any) => ({
       id: t.id,
       status: t.status,
       businessRevenue: t.business_revenue || 0,
@@ -620,7 +743,45 @@ router.get("/payment-history", authenticateToken, requireRole("business_owner"),
       customerName: t.customer_name || "Cliente",
       businessName: t.business_name || "Bar",
     }));
-    res.json({ success: true, transactions: mapped });
+
+    const ordersResult: any = await db.execute(sql`
+      SELECT o.id, o.status, o.productos_base, o.subtotal, o.total, o.created_at, u.name as customer_name, b.name as business_name
+      FROM orders o
+      LEFT JOIN users u ON o.user_id = u.id
+      LEFT JOIN businesses b ON o.business_id = b.id
+      WHERE o.business_id IN (${sql.join(
+        businessIds.map((id) => sql`${id}`),
+        sql`, `
+      )})
+      AND o.status != 'cancelled'
+      ORDER BY o.created_at DESC
+    `);
+    const mappedOrders = normalizeRows(ordersResult)
+      .filter((o: any) => {
+        const st = String(o.status || "").toLowerCase();
+        if (filter === "sales") {
+          return st === "confirmed" || st === "paid" || st === "delivered" || st === "completed";
+        }
+        if (filter === "pending") {
+          return st === "pending" || st === "preparing";
+        }
+        return true;
+      })
+      .map((o: any) => ({
+        id: o.id,
+        status: o.status,
+        businessRevenue: getOrderAmountPesos(o),
+        createdAt: o.created_at,
+        promotionTitle: "Pedido de Menú",
+        customerName: o.customer_name || "Cliente",
+        businessName: o.business_name || "Bar",
+      }));
+
+    const combined = [...mappedPromos, ...mappedOrders].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    res.json({ success: true, transactions: combined });
   } catch (error: any) {
     console.error("Payment history error:", error);
     res.status(500).json({ error: error.message });
@@ -1034,7 +1195,8 @@ router.get("/debug-commission-test", async (req, res) => {
     const commissionResult: any = await db.execute(
       sql`SELECT platform_commission FROM business_commissions WHERE business_id = 'bar_test_001' LIMIT 1`
     );
-    const platformCommissionValue = commissionResult[0]?.platform_commission;
+    const rows = normalizeRows(commissionResult);
+    const platformCommissionValue = rows[0]?.platform_commission;
     const calculated = platformCommissionValue ? parseFloat(platformCommissionValue) : 30;
     res.json({
       success: true,
@@ -1056,7 +1218,8 @@ router.get("/debug-commission", authenticateToken, async (req, res) => {
     const commissionResult: any = await db.execute(
       sql`SELECT platform_commission FROM business_commissions WHERE business_id = ${userBusiness.id} LIMIT 1`
     );
-    const platformCommissionValue = commissionResult[0]?.platform_commission;
+    const rows = normalizeRows(commissionResult);
+    const platformCommissionValue = rows[0]?.platform_commission;
     const calculated = platformCommissionValue ? parseFloat(platformCommissionValue) : 30;
     res.json({
       success: true,
