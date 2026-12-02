@@ -2,7 +2,7 @@ export default {
   expo: {
     name: "AstroBar",
     slug: "astrobar-v2",
-    version: "1.0.0",
+    version: "1.1.0",
     orientation: "portrait",
     /* 🪐 LOGO PRINCIPAL DE LA APP */
     icon: "./assets/astrobarlogo.jpg",

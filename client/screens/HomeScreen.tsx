@@ -22,7 +22,6 @@ import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { Image } from "expo-image";
-import { BlurView } from "expo-blur";
 import * as Location from "expo-location";
 import Animated, {
   FadeInDown,
@@ -38,16 +37,13 @@ import * as Haptics from "expo-haptics";
 import { ThemedText } from "@/components/ThemedText";
 import { BusinessCard } from "@/components/BusinessCard";
 import { BusinessCardSkeleton } from "@/components/SkeletonLoader";
-import { useTheme } from "@/hooks/useTheme";
 import { useAuth } from "@/contexts/AuthContext";
-import { useApp } from "@/contexts/AppContext";
 import { Spacing, BorderRadius, AstroBarColors, Shadows } from "@/constants/theme";
 import { Business } from "@/types";
 import { apiRequest } from "@/lib/query-client";
 import { RootStackParamList } from "@/navigation/RootStackNavigator";
 import { MainTabParamList } from "@/navigation/MainTabNavigator";
 
-// RUTA RELATIVA REAL CALCULADA DESDE CLIENT/SCREENS/
 import astrobarBgImage from "../../assets/astrobarfondo.jpeg";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
@@ -62,16 +58,15 @@ const filters = [
   { id: "popular", name: "Popular", icon: "star" },
 ];
 
-// COMPONENTE INTERNO: Constelación de estrellas fluidas en vivo para el fondo
 function HomeStarParticle({ x, y, size, delay }: { x: number; y: number; size: number; delay: number }) {
   const opacity = useSharedValue(0.15);
 
   useEffect(() => {
     opacity.value = withDelay(
       delay,
-      withRepeat(withTiming(0.8, { duration: 1200 + Math.random() * 1000 }), -1, true)
+      withRepeat(withTiming(0.75, { duration: 1400 }), -1, true)
     );
-  }, []);
+  }, [delay, opacity]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -102,10 +97,7 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const tabBarHeight = useBottomTabBarHeight();
   const navigation = useNavigation<HomeScreenNavigationProp>();
-  const { theme } = useTheme();
   const { user } = useAuth();
-  const { settings } = useApp();
-  const showCarnivalBanner = false;
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -119,12 +111,12 @@ export default function HomeScreen() {
   const [starList, setStarList] = useState<{ id: number; x: number; y: number; size: number; delay: number }[]>([]);
 
   useEffect(() => {
-    const generated = Array.from({ length: 40 }).map((_, i) => ({
+    const generated = Array.from({ length: 10 }).map((_, i) => ({
       id: i,
-      x: Math.random() * SCREEN_WIDTH,
-      y: Math.random() * SCREEN_HEIGHT,
-      size: Math.random() * 2.5 + 1,
-      delay: Math.random() * 1800,
+      x: ((i * 73) % Math.max(100, SCREEN_WIDTH - 20)) + 10,
+      y: ((i * 117) % Math.max(200, SCREEN_HEIGHT - 80)) + 20,
+      size: (i % 2) + 1.5,
+      delay: i * 220,
     }));
     setStarList(generated);
   }, []);
@@ -144,7 +136,7 @@ export default function HomeScreen() {
         setLastPurchase(validTx || null);
       }
     } catch {
-      // No bloquear el Home si falla la consulta de última compra
+      // Ignorar error secundario para no frenar Home
     }
   }, [user]);
 
@@ -153,56 +145,47 @@ export default function HomeScreen() {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status === "granted") {
-          const location = await Location.getCurrentPositionAsync({});
+          const location = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          });
           setUserLocation({
             latitude: location.coords.latitude,
             longitude: location.coords.longitude,
           });
         }
-      } catch (locError) {}
+      } catch {
+        // Sin ubicación disponible
+      }
 
-      await loadLastPurchase();
+      const [bizResponse] = await Promise.all([
+        apiRequest("GET", "/api/public/businesses"),
+        loadLastPurchase(),
+      ]);
 
-      const response = await apiRequest("GET", "/api/public/businesses");
-      const data = await response.json();
-      const rawBusinesses = data.businesses || [];
+      const data = await bizResponse.json();
+      const rawBusinesses = Array.isArray(data.businesses) ? data.businesses : [];
 
-      const businessList: ExtendedBusiness[] = await Promise.all(
-        rawBusinesses.map(async (b: any) => {
-          let hasFlashPromo = false;
-          try {
-            const promoRes = await apiRequest("GET", `/api/promotions?businessId=${b.id}`);
-            const promoData = await promoRes.json();
-            if (promoData.success && promoData.promotions) {
-              hasFlashPromo = promoData.promotions.some((p: any) => p.type === "flash" && p.isActive);
-            }
-          } catch (e) {
-            console.warn(`No se pudieron cargar promociones del negocio ${b.id}`);
-          }
-
-          return {
-            id: b.id,
-            name: b.name,
-            description: b.description || "",
-            type: b.type || "restaurant",
-            profileImage: b.image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4",
-            bannerImage: b.cover_image || b.image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4",
-            rating: (b.rating || 0) / 100,
-            reviewCount: b.total_ratings || 0,
-            deliveryTime: "Retiro en local",
-            deliveryFee: 0,
-            minimumOrder: 0,
-            isOpen: b.isOpen ?? b.is_open ?? false,
-            openingHours: [],
-            address: b.address || "Buenos Aires, Argentina",
-            phone: b.phone || "",
-            categories: b.categories ? b.categories.split(",") : [],
-            acceptsCash: true,
-            featured: b.is_featured || false,
-            hasFlashPromo,
-          };
-        })
-      );
+      const businessList: ExtendedBusiness[] = rawBusinesses.map((b: any) => ({
+        id: b.id,
+        name: b.name,
+        description: b.description || "",
+        type: b.type || "restaurant",
+        profileImage: b.image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4",
+        bannerImage: b.cover_image || b.image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4",
+        rating: (b.rating || 0) / 100,
+        reviewCount: b.total_ratings || 0,
+        deliveryTime: "Retiro en local",
+        deliveryFee: 0,
+        minimumOrder: 0,
+        isOpen: b.isOpen ?? b.is_open ?? false,
+        openingHours: [],
+        address: b.address || "Buenos Aires, Argentina",
+        phone: b.phone || "",
+        categories: b.categories ? String(b.categories).split(",") : [],
+        acceptsCash: true,
+        featured: Boolean(b.is_featured),
+        hasFlashPromo: Boolean(b.hasFlashPromo ?? b.has_flash_promo),
+      }));
 
       setBusinesses(businessList);
       setFeaturedBusinesses(businessList.filter((b) => b.featured));
@@ -240,7 +223,10 @@ export default function HomeScreen() {
 
       if (activeCategory) {
         if (activeCategory === "flash") {
-          filtered = filtered.filter((b) => b.hasFlashPromo);
+          const flashMatches = filtered.filter((b) => b.hasFlashPromo);
+          if (flashMatches.length > 0) {
+            filtered = flashMatches;
+          }
         } else {
           const categoryMap: Record<string, string[]> = {
             bar: ["bar", "restaurant_bar", "pub"],
@@ -252,21 +238,18 @@ export default function HomeScreen() {
           const matchCategories = categoryMap[activeCategory] || [activeCategory];
 
           filtered = filtered.filter((b) => {
-            const hasMatchingType = b.type && matchCategories.some((match) => b.type.toLowerCase().includes(match));
-            const hasMatchingCategory = b.categories.some((cat) => matchCategories.some((match) => cat.toLowerCase().includes(match)));
+            const hasMatchingType =
+              b.type && matchCategories.some((match) => b.type.toLowerCase().includes(match));
+            const hasMatchingCategory = b.categories.some((cat) =>
+              matchCategories.some((match) => cat.toLowerCase().includes(match))
+            );
             return hasMatchingType || hasMatchingCategory;
           });
         }
       }
 
-      if (activeFilter) {
-        switch (activeFilter) {
-          case "cercano":
-            break;
-          case "popular":
-            filtered = filtered.filter((b) => b.rating >= 4.0);
-            break;
-        }
+      if (activeFilter === "popular") {
+        filtered = filtered.filter((b) => b.rating >= 4.0);
       }
 
       return filtered;
@@ -276,7 +259,7 @@ export default function HomeScreen() {
 
   const filteredBusinesses = filterBusinesses(businesses);
   const bars = filteredBusinesses;
-  const hasActiveFilters = searchQuery.trim() || activeCategory || activeFilter;
+  const hasActiveFilters = Boolean(searchQuery.trim() || activeCategory || activeFilter);
 
   const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
     const R = 6371;
@@ -343,27 +326,17 @@ export default function HomeScreen() {
         ]}
         scrollIndicatorInsets={{ bottom: insets.bottom }}
         refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={handleRefresh}
-            tintColor="#00f2fe"
-          />
+          <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} tintColor="#00f2fe" />
         }
         showsVerticalScrollIndicator={false}
       >
-        <Animated.View
-          entering={FadeInDown.delay(100).springify()}
-          style={styles.questionContainer}
-        >
+        <Animated.View entering={FadeInDown.delay(80).springify()} style={styles.questionContainer}>
           <ThemedText type="h1" style={styles.questionText}>
             ¿Qué bar visitarás esta noche?
           </ThemedText>
         </Animated.View>
 
-        <Animated.View
-          entering={FadeInRight.delay(150).springify()}
-          style={styles.quickAccessContainer}
-        >
+        <Animated.View entering={FadeInRight.delay(120).springify()} style={styles.quickAccessContainer}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -397,9 +370,7 @@ export default function HomeScreen() {
                     style={[
                       styles.quickAccessIcon,
                       {
-                        backgroundColor: isActive
-                          ? item.color
-                          : "rgba(255, 255, 255, 0.05)",
+                        backgroundColor: isActive ? item.color : "rgba(255, 255, 255, 0.05)",
                         borderWidth: 1,
                         borderColor: isActive ? item.color : "rgba(255, 255, 255, 0.1)",
                       },
@@ -427,7 +398,7 @@ export default function HomeScreen() {
           </ScrollView>
         </Animated.View>
 
-        <BlurView intensity={25} tint="dark" style={[styles.searchContainer, Shadows.sm]}>
+        <View style={[styles.searchContainer, Shadows.sm]}>
           <Feather name="search" size={20} color="#00f2fe" />
           <TextInput
             style={[styles.searchInput, { color: "#FFFFFF" }]}
@@ -436,7 +407,7 @@ export default function HomeScreen() {
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
-        </BlurView>
+        </View>
 
         <ScrollView
           horizontal
@@ -495,10 +466,7 @@ export default function HomeScreen() {
                 />
                 <ThemedText
                   type="small"
-                  style={[
-                    styles.filterText,
-                    { color: isFilterActive ? "#05080f" : "#cbd5e1" },
-                  ]}
+                  style={[styles.filterText, { color: isFilterActive ? "#05080f" : "#cbd5e1" }]}
                 >
                   {filter.name}
                 </ThemedText>
@@ -517,7 +485,7 @@ export default function HomeScreen() {
             ))}
           </View>
         ) : hasActiveFilters && filteredBusinesses.length === 0 ? (
-          <BlurView intensity={15} tint="dark" style={styles.emptyStateContainer}>
+          <View style={styles.emptyStateContainer}>
             <View style={styles.emptyStateIcon}>
               <Feather name="search" size={40} color="#64748b" />
             </View>
@@ -537,11 +505,14 @@ export default function HomeScreen() {
               style={[styles.emptyStateClearButton, { backgroundColor: AstroBarColors.primary }]}
             >
               <Feather name="x" size={16} color="#FFFFFF" />
-              <ThemedText type="body" style={{ color: "#FFFFFF", fontWeight: "600", marginLeft: Spacing.xs }}>
+              <ThemedText
+                type="body"
+                style={{ color: "#FFFFFF", fontWeight: "600", marginLeft: Spacing.xs }}
+              >
                 Limpiar filtros
               </ThemedText>
             </Pressable>
-          </BlurView>
+          </View>
         ) : (
           <>
             {!hasActiveFilters && featuredBusinesses.length > 0 ? (
@@ -558,7 +529,7 @@ export default function HomeScreen() {
                   style={({ pressed }) => [
                     styles.featuredCard,
                     {
-                      backgroundColor: "rgba(15, 23, 42, 0.45)",
+                      backgroundColor: "rgba(15, 23, 42, 0.72)",
                       borderWidth: 1,
                       borderColor: "rgba(255, 255, 255, 0.08)",
                       opacity: pressed ? 0.9 : 1,
@@ -611,7 +582,7 @@ export default function HomeScreen() {
                     style={({ pressed }) => [
                       styles.gridCardInner,
                       {
-                        backgroundColor: "rgba(15, 23, 42, 0.45)",
+                        backgroundColor: "rgba(15, 23, 42, 0.72)",
                         borderWidth: 1,
                         borderColor: "rgba(255, 255, 255, 0.08)",
                         opacity: pressed ? 0.9 : 1,
@@ -624,7 +595,11 @@ export default function HomeScreen() {
                       contentFit="cover"
                     />
                     <View style={styles.gridInfo}>
-                      <ThemedText type="small" style={[styles.gridName, { color: "#FFFFFF" }]} numberOfLines={1}>
+                      <ThemedText
+                        type="small"
+                        style={[styles.gridName, { color: "#FFFFFF" }]}
+                        numberOfLines={1}
+                      >
                         {business.name}
                       </ThemedText>
                       <View style={styles.gridMeta}>
@@ -649,7 +624,7 @@ export default function HomeScreen() {
               ))}
             </View>
 
-            <Animated.View entering={FadeInDown.delay(300).springify()} style={styles.section}>
+            <View style={styles.section}>
               <Pressable
                 onPress={() => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -687,9 +662,9 @@ export default function HomeScreen() {
                   </View>
                 </LinearGradient>
               </Pressable>
-            </Animated.View>
+            </View>
 
-            <Animated.View entering={FadeInDown.delay(350).springify()} style={styles.section}>
+            <View style={styles.section}>
               <Pressable
                 onPress={() => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -727,9 +702,9 @@ export default function HomeScreen() {
                   </View>
                 </LinearGradient>
               </Pressable>
-            </Animated.View>
+            </View>
 
-            <Animated.View entering={FadeInDown.delay(400).springify()} style={styles.section}>
+            <View style={styles.section}>
               <Pressable
                 onPress={() => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -767,10 +742,10 @@ export default function HomeScreen() {
                   </View>
                 </LinearGradient>
               </Pressable>
-            </Animated.View>
+            </View>
 
             {lastPurchase && (
-              <Animated.View entering={FadeInDown.delay(450).springify()} style={styles.section}>
+              <View style={styles.section}>
                 <Pressable
                   onPress={() => {
                     Haptics.selectionAsync();
@@ -788,7 +763,10 @@ export default function HomeScreen() {
                     <View
                       style={[
                         styles.lastPurchaseBadge,
-                        { backgroundColor: `${purchaseStatus.color}22`, borderColor: purchaseStatus.color },
+                        {
+                          backgroundColor: `${purchaseStatus.color}22`,
+                          borderColor: purchaseStatus.color,
+                        },
                       ]}
                     >
                       <ThemedText
@@ -816,7 +794,7 @@ export default function HomeScreen() {
                     </ThemedText>
                   </View>
                 </Pressable>
-              </Animated.View>
+              </View>
             )}
 
             {hasActiveFilters && filteredBusinesses.length > 0 ? (
@@ -857,25 +835,68 @@ const styles = StyleSheet.create({
   quickAccessContainer: { marginBottom: Spacing.md },
   quickAccessScroll: { paddingHorizontal: Spacing.xs, gap: Spacing.md },
   quickAccessItem: { alignItems: "center", width: 70 },
-  quickAccessIcon: { width: 52, height: 52, borderRadius: 26, justifyContent: "center", alignItems: "center", marginBottom: Spacing.xs },
+  quickAccessIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: Spacing.xs,
+  },
   quickAccessLabel: { textAlign: "center", fontWeight: "600", fontSize: 12 },
-  searchContainer: { flexDirection: "row", alignItems: "center", paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: BorderRadius.lg, marginBottom: Spacing.md, borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", backgroundColor: "rgba(15, 23, 42, 0.45)", overflow: "hidden" },
+  searchContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.lg,
+    marginBottom: Spacing.md,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    backgroundColor: "rgba(15, 23, 42, 0.72)",
+    overflow: "hidden",
+  },
   searchInput: { flex: 1, marginLeft: Spacing.sm, fontSize: 16, paddingVertical: Spacing.xs },
   filtersContainer: { marginBottom: Spacing.lg },
   filtersContent: { paddingRight: Spacing.lg, gap: Spacing.sm, flexDirection: "row" },
-  filterChip: { flexDirection: "row", alignItems: "center", paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: BorderRadius.full, gap: Spacing.xs },
+  filterChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.full,
+    gap: Spacing.xs,
+  },
   filterText: { fontWeight: "700" },
   section: { marginBottom: Spacing.xl },
-  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.md },
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: Spacing.md,
+  },
   sectionTitle: { marginBottom: Spacing.md, color: "#FFFFFF", fontWeight: "800" },
   featuredCard: { borderRadius: BorderRadius.lg, overflow: "hidden" },
   featuredImage: { width: "100%", height: 180 },
-  popularBadge: { position: "absolute", top: Spacing.md, right: Spacing.md, backgroundColor: "#00f2fe", paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, borderRadius: BorderRadius.sm },
+  popularBadge: {
+    position: "absolute",
+    top: Spacing.md,
+    right: Spacing.md,
+    backgroundColor: "#00f2fe",
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: Spacing.xs,
+    borderRadius: BorderRadius.sm,
+  },
   popularBadgeText: { color: "#05080f", fontWeight: "800", fontSize: 10 },
   featuredInfo: { padding: Spacing.md },
   featuredMeta: { flexDirection: "row", alignItems: "center", marginTop: Spacing.sm, gap: Spacing.lg },
   metaItem: { flexDirection: "row", alignItems: "center" },
-  gridSection: { flexDirection: "row", flexWrap: "wrap", marginBottom: Spacing.xl, marginHorizontal: -Spacing.xs },
+  gridSection: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    marginBottom: Spacing.xl,
+    marginHorizontal: -Spacing.xs,
+  },
   gridCard: { width: "50%", paddingHorizontal: Spacing.xs, marginBottom: Spacing.md },
   gridCardInner: { borderRadius: BorderRadius.lg, overflow: "hidden" },
   gridImage: { width: "100%", height: 100 },
@@ -886,15 +907,30 @@ const styles = StyleSheet.create({
   ratingSmall: { flexDirection: "row", alignItems: "center" },
   marketsBanner: { borderRadius: BorderRadius.lg, overflow: "hidden" },
   marketsContent: { flexDirection: "row", alignItems: "center" },
-  marketsIconContainer: { width: 60, height: 60, borderRadius: 30, backgroundColor: "rgba(255, 255, 255, 0.2)", justifyContent: "center", alignItems: "center", marginRight: Spacing.md },
+  marketsIconContainer: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: "rgba(255, 255, 255, 0.2)",
+    justifyContent: "center",
+    alignItems: "center",
+    marginRight: Spacing.md,
+  },
   marketsTextContainer: { flex: 1 },
   marketsTitle: { color: "#FFFFFF", marginBottom: Spacing.xs, fontWeight: "800" },
   marketsSubtitle: { color: "rgba(255, 255, 255, 0.85)", fontWeight: "500" },
   marketsGradient: { borderRadius: BorderRadius.xl, overflow: "hidden", padding: Spacing.lg },
   marketsCTA: { flexDirection: "row", alignItems: "center" },
-  marketsArrow: { width: 40, height: 40, borderRadius: 20, backgroundColor: "rgba(255, 255, 255, 0.2)", justifyContent: "center", alignItems: "center" },
+  marketsArrow: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(255, 255, 255, 0.2)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   lastPurchaseCard: {
-    backgroundColor: "rgba(15, 23, 42, 0.72)",
+    backgroundColor: "rgba(15, 23, 42, 0.78)",
     borderRadius: BorderRadius.xl,
     padding: Spacing.md,
     borderWidth: 1,
@@ -941,9 +977,33 @@ const styles = StyleSheet.create({
     color: "#22C55E",
     fontWeight: "800",
   },
-  emptyStateContainer: { alignItems: "center", justifyContent: "center", paddingVertical: Spacing["4xl"], paddingHorizontal: Spacing.xl, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", overflow: "hidden" },
-  emptyStateIcon: { width: 80, height: 80, borderRadius: 40, justifyContent: "center", alignItems: "center", marginBottom: Spacing.lg, backgroundColor: "rgba(255,255,255,0.05)" },
+  emptyStateContainer: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: Spacing["4xl"],
+    paddingHorizontal: Spacing.xl,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    backgroundColor: "rgba(15, 23, 42, 0.72)",
+    overflow: "hidden",
+  },
+  emptyStateIcon: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: Spacing.lg,
+    backgroundColor: "rgba(255,255,255,0.05)",
+  },
   emptyStateTitle: { textAlign: "center", marginBottom: Spacing.sm, color: "#FFF", fontWeight: "800" },
   emptyStateText: { textAlign: "center", lineHeight: 22, marginBottom: Spacing.xl },
-  emptyStateClearButton: { flexDirection: "row", alignItems: "center", paddingHorizontal: Spacing.lg, paddingVertical: Spacing.md, borderRadius: BorderRadius.full },
+  emptyStateClearButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
+    borderRadius: BorderRadius.full,
+  },
 });
