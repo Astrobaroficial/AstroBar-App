@@ -111,6 +111,7 @@ export default function HomeScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [businesses, setBusinesses] = useState<ExtendedBusiness[]>([]);
   const [featuredBusinesses, setFeaturedBusinesses] = useState<ExtendedBusiness[]>([]);
+  const [lastPurchase, setLastPurchase] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
@@ -128,6 +129,25 @@ export default function HomeScreen() {
     setStarList(generated);
   }, []);
 
+  const loadLastPurchase = useCallback(async () => {
+    if (!user) {
+      setLastPurchase(null);
+      return;
+    }
+    try {
+      const txRes = await apiRequest("GET", "/api/promotions/transactions/my");
+      const txData = await txRes.json();
+      if (txData?.success && Array.isArray(txData.transactions)) {
+        const validTx = txData.transactions.find(
+          (t: any) => String(t.status || "").toLowerCase() !== "cancelled"
+        );
+        setLastPurchase(validTx || null);
+      }
+    } catch {
+      // No bloquear el Home si falla la consulta de última compra
+    }
+  }, [user]);
+
   const loadData = useCallback(async () => {
     try {
       try {
@@ -140,6 +160,8 @@ export default function HomeScreen() {
           });
         }
       } catch (locError) {}
+
+      await loadLastPurchase();
 
       const response = await apiRequest("GET", "/api/public/businesses");
       const data = await response.json();
@@ -189,7 +211,7 @@ export default function HomeScreen() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [loadLastPurchase]);
 
   useEffect(() => {
     loadData();
@@ -283,6 +305,21 @@ export default function HomeScreen() {
     }
     return `${distance.toFixed(1)}km`;
   };
+
+  const getPurchaseStatusLabel = (status?: string) => {
+    switch (String(status || "").toLowerCase()) {
+      case "confirmed":
+        return { text: "Pagada", color: "#22C55E" };
+      case "redeemed":
+        return { text: "Canjeada", color: "#00f2fe" };
+      case "pending":
+        return { text: "Pendiente", color: "#FFB800" };
+      default:
+        return { text: "Compra", color: "#94a3b8" };
+    }
+  };
+
+  const purchaseStatus = getPurchaseStatusLabel(lastPurchase?.status);
 
   return (
     <ImageBackground source={astrobarBgImage} style={styles.container} resizeMode="cover">
@@ -732,6 +769,56 @@ export default function HomeScreen() {
               </Pressable>
             </Animated.View>
 
+            {lastPurchase && (
+              <Animated.View entering={FadeInDown.delay(450).springify()} style={styles.section}>
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    navigation.navigate("ActivePromotions" as never);
+                  }}
+                  style={({ pressed }) => [
+                    styles.lastPurchaseCard,
+                    { opacity: pressed ? 0.9 : 1 },
+                  ]}
+                >
+                  <View style={styles.lastPurchaseTopRow}>
+                    <ThemedText type="caption" style={styles.lastPurchaseLabel}>
+                      ÚLTIMA COMPRA
+                    </ThemedText>
+                    <View
+                      style={[
+                        styles.lastPurchaseBadge,
+                        { backgroundColor: `${purchaseStatus.color}22`, borderColor: purchaseStatus.color },
+                      ]}
+                    >
+                      <ThemedText
+                        type="caption"
+                        style={{ color: purchaseStatus.color, fontWeight: "700" }}
+                      >
+                        {purchaseStatus.text}
+                      </ThemedText>
+                    </View>
+                  </View>
+
+                  <ThemedText type="h4" style={styles.lastPurchaseTitle} numberOfLines={1}>
+                    {lastPurchase.promotion?.title || "Promoción"}
+                  </ThemedText>
+
+                  <View style={styles.lastPurchaseFooter}>
+                    <View style={styles.lastPurchaseBarRow}>
+                      <Feather name="map-pin" size={13} color="#00f2fe" />
+                      <ThemedText type="small" style={styles.lastPurchaseBarText} numberOfLines={1}>
+                        {lastPurchase.business?.name || "Bar"}
+                      </ThemedText>
+                    </View>
+                    <ThemedText type="small" style={styles.lastPurchasePrice}>
+                      ${Number(lastPurchase.amountPaid || 0).toLocaleString("es-AR")}
+                    </ThemedText>
+                  </View>
+                </Pressable>
+              </Animated.View>
+            )}
+
             {hasActiveFilters && filteredBusinesses.length > 0 ? (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
@@ -806,6 +893,54 @@ const styles = StyleSheet.create({
   marketsGradient: { borderRadius: BorderRadius.xl, overflow: "hidden", padding: Spacing.lg },
   marketsCTA: { flexDirection: "row", alignItems: "center" },
   marketsArrow: { width: 40, height: 40, borderRadius: 20, backgroundColor: "rgba(255, 255, 255, 0.2)", justifyContent: "center", alignItems: "center" },
+  lastPurchaseCard: {
+    backgroundColor: "rgba(15, 23, 42, 0.72)",
+    borderRadius: BorderRadius.xl,
+    padding: Spacing.md,
+    borderWidth: 1,
+    borderColor: "rgba(0, 242, 254, 0.22)",
+  },
+  lastPurchaseTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 6,
+  },
+  lastPurchaseLabel: {
+    color: "#94a3b8",
+    fontWeight: "700",
+    letterSpacing: 0.8,
+  },
+  lastPurchaseBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  lastPurchaseTitle: {
+    color: "#FFFFFF",
+    fontWeight: "700",
+    marginBottom: 6,
+  },
+  lastPurchaseFooter: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  lastPurchaseBarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flex: 1,
+    marginRight: 8,
+  },
+  lastPurchaseBarText: {
+    color: "#cbd5e1",
+  },
+  lastPurchasePrice: {
+    color: "#22C55E",
+    fontWeight: "800",
+  },
   emptyStateContainer: { alignItems: "center", justifyContent: "center", paddingVertical: Spacing["4xl"], paddingHorizontal: Spacing.xl, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", overflow: "hidden" },
   emptyStateIcon: { width: 80, height: 80, borderRadius: 40, justifyContent: "center", alignItems: "center", marginBottom: Spacing.lg, backgroundColor: "rgba(255,255,255,0.05)" },
   emptyStateTitle: { textAlign: "center", marginBottom: Spacing.sm, color: "#FFF", fontWeight: "800" },
